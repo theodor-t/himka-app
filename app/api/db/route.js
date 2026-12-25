@@ -234,7 +234,6 @@ export async function POST(request) {
         compatibilityPayload = null;
       }
       if (
-        response.status === 400 &&
         String(compatibilityPayload?.error || "").includes("Invalid collection")
       ) {
         return appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, username });
@@ -373,7 +372,6 @@ export async function DELETE(request) {
       compatibilityPayload = null;
     }
     if (
-      response.status === 400 &&
       String(compatibilityPayload?.error || "").includes("Invalid collection")
     ) {
       return appsScriptPointFallback({

@@ -26,6 +26,21 @@ function sameDay(dateValue, date = new Date()) {
   return item && item.toDateString() === date.toDateString();
 }
 
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const input = document.createElement("textarea");
+  input.value = text;
+  input.style.position = "fixed";
+  input.style.opacity = "0";
+  document.body.appendChild(input);
+  input.select();
+  document.execCommand("copy");
+  input.remove();
+}
+
 function isDone(status) {
   return ["Выполнено", "Готов", "Готово", "Выдан"].includes(status);
 }
@@ -135,24 +150,36 @@ export default function Home() {
       });
       const totalCents = amountToCents(item.servicePrice);
       const paidCents = amountToCents(item.paidAmount);
-      if (!editing?.id && paidCents > 0) {
+      if (paidCents > totalCents) throw new Error("Оплаченная сумма не может быть больше стоимости заказа.");
+
+      if (editing?.id) {
+        for (const income of (db.incomes || []).filter((row) => row.orderId === item.id)) {
+          await apiDelete("/api/db", { collection: "incomes", id: income.id, expectedRevision: income.revision, expectedUpdatedAt: income.updatedAt });
+        }
+        for (const debt of (db.debts || []).filter((row) => row.orderId === item.id)) {
+          await apiDelete("/api/db", { collection: "debts", id: debt.id, expectedRevision: debt.revision, expectedUpdatedAt: debt.updatedAt });
+        }
+      }
+      if (paidCents > 0) {
         await apiPost("/api/db", {
           collection: "incomes",
           item: {
             id: newId(),
             clientId: item.id,
+            orderId: item.id,
             amount: centsToAmount(paidCents),
             date: new Date().toISOString(),
           },
         });
       }
       const debtCents = Math.max(0, totalCents - paidCents);
-      if (!editing?.id && debtCents > 0) {
+      if (debtCents > 0) {
         await apiPost("/api/db", {
           collection: "debts",
           item: {
             id: newId(),
             clientId: item.id,
+            orderId: item.id,
             amount: centsToAmount(debtCents),
             paid: false,
             date: new Date().toISOString(),
@@ -186,6 +213,41 @@ export default function Home() {
       setNotice(error.conflict
         ? "Конфликт: запись уже изменил другой сотрудник."
         : error.message);
+      await load(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const markDebtPaid = async (debt) => {
+    setSaving(true);
+    try {
+      await apiPost("/api/db", {
+        collection: "debts",
+        item: { ...debt, paid: true },
+        expectedRevision: debt.revision,
+        expectedUpdatedAt: debt.updatedAt,
+      });
+      const alreadyPaid = (db.incomes || []).some((income) =>
+        String(income.debtId) === String(debt.id) ||
+        String(income.orderId) === String(debt.orderId),
+      );
+      if (!alreadyPaid) {
+        await apiPost("/api/db", {
+          collection: "incomes",
+          item: {
+            id: newId(),
+            debtId: debt.id,
+            clientId: debt.clientId,
+            orderId: debt.orderId || "",
+            amount: debt.amount,
+            date: new Date().toISOString(),
+          },
+        });
+      }
+      await load(true);
+    } catch (error) {
+      setNotice(error.conflict ? "Конфликт: долг уже изменил другой сотрудник." : error.message);
       await load(true);
     } finally {
       setSaving(false);
@@ -241,6 +303,8 @@ export default function Home() {
             appointments={appointments}
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
             changeStatus={(item, status) => upsert("clients", { ...item, status }, item)}
+            upsert={(item) => upsert("windows", item, item)}
+            remove={(item) => remove("windows", item)}
           />
         )}
         {tab === "orders" && (
@@ -251,7 +315,7 @@ export default function Home() {
             setOrderTab={setOrderTab}
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
             changeStatus={(item, status) => upsert("clients", { ...item, status }, item)}
-            markDebtPaid={(item) => upsert("debts", { ...item, paid: true }, item)}
+            markDebtPaid={markDebtPaid}
             remove={(item) => remove("clients", item)}
           />
         )}
@@ -263,7 +327,13 @@ export default function Home() {
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
           />
         )}
-        {tab === "stock" && <Stock db={db} upsert={(item) => upsert("warehouse", item, item)} />}
+        {tab === "stock" && (
+          <Stock
+            db={db}
+            upsert={(item) => upsert("warehouse", item, item)}
+            remove={(item) => remove("warehouse", item)}
+          />
+        )}
         {tab === "finance" && (
           <Finance db={db} upsert={(collection, item) => upsert(collection, item, item)} />
         )}
@@ -299,10 +369,37 @@ export default function Home() {
   );
 }
 
-function Today({ db, appointments, openForm, changeStatus }) {
+function Today({ db, appointments, openForm, changeStatus, upsert, remove }) {
   const today = appointments.filter((item) => sameDay(item.datetime));
   const cash = (db.incomes || []).filter((item) => sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const debts = (db.debts || []).filter((item) => !item.paid).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const debts = (db.debts || []).filter((item) => !item.paid && sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const [windowOpen, setWindowOpen] = useState(false);
+  const [copyNotice, setCopyNotice] = useState("");
+  const activeWindows = (db.windows || []).filter((item) => {
+    const date = parseDate(item.datetime);
+    return date && date.getTime() >= Date.now();
+  }).sort((first, second) =>
+    (parseDate(first.datetime)?.getTime() || 0) - (parseDate(second.datetime)?.getTime() || 0),
+  );
+  const createWindow = (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const datetime = String(data.get("datetime"));
+    if (!datetime) return;
+    upsert({ id: newId(), datetime, comment: String(data.get("comment") || "") });
+    setWindowOpen(false);
+  };
+  const copyWindows = async () => {
+    const text = activeWindows.length
+      ? `Свободные окна Angel Detailing:\n${activeWindows.map((item) => {
+          const date = parseDate(item.datetime);
+          return date ? `${date.toLocaleDateString("ru-RU")} в ${date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}` : item.datetime;
+        }).join("\n")}`
+      : "На ближайшее время свободных окон пока нет.";
+    await copyText(text);
+    setCopyNotice("Скопировано");
+    window.setTimeout(() => setCopyNotice(""), 1600);
+  };
   return (
     <>
       <div className="metrics">
@@ -313,6 +410,41 @@ function Today({ db, appointments, openForm, changeStatus }) {
       <section className="section-head">
         <div><p className="eyebrow">Расписание</p><h2>На сегодня</h2></div>
       </section>
+      <section className="windows-section">
+        <div className="windows-head">
+          <div><p className="eyebrow">Свободное время</p><h2>Окна</h2></div>
+          <div className="windows-actions">
+            <button type="button" className="text-button" onClick={copyWindows}>{copyNotice || "Скопировать"}</button>
+            <button type="button" className="text-button" onClick={() => setWindowOpen(true)}>+ Окно</button>
+          </div>
+        </div>
+        <div className="window-list">
+          {activeWindows.slice(0, 5).map((item) => {
+            const date = parseDate(item.datetime);
+            return (
+              <article className="window-card" key={item.id}>
+                <div>
+                  <strong>{date ? date.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" }) : item.datetime}</strong>
+                  <small>{date ? date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : ""}</small>
+                </div>
+                <button type="button" onClick={() => openForm({ datetime: item.datetime })}>Записать сюда</button>
+                <button type="button" className="window-remove" aria-label="Удалить окно" onClick={() => remove(item)}>×</button>
+              </article>
+            );
+          })}
+          {!activeWindows.length && <p className="windows-empty">Свободных окон нет</p>}
+        </div>
+      </section>
+      {windowOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setWindowOpen(false)}>
+          <form className="sheet" onSubmit={createWindow}>
+            <div className="sheet-head"><h2>Новое свободное окно</h2><button type="button" onClick={() => setWindowOpen(false)}>Закрыть</button></div>
+            <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(new Date(Date.now() + 3600000))} required /></label>
+            <label>Комментарий<input name="comment" placeholder="Например: 1 час" /></label>
+            <button className="primary-button sticky-save" type="submit">Добавить окно</button>
+          </form>
+        </div>
+      )}
       <div className="card-list">
         {today.map((item) => (
           <article className="order-card" key={item.id} onClick={() => openForm(item)}>
@@ -383,11 +515,16 @@ function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatu
               <strong>{money(orderTab === "debts" ? item.amount : item.servicePrice || 0)}</strong>
               {orderTab === "debts"
                 ? <button type="button" className="small-button" onClick={() => markDebtPaid(item)}>Оплачен</button>
-                : <select className="status-select" value={item.status || "В ожидании"} onChange={(event) => changeStatus(item, event.target.value)}>
-                    <option>В ожидании</option>
-                    <option>В работе</option>
-                    <option>Готово</option>
-                  </select>}
+                : (
+                    <>
+                      <select className="status-select" value={item.status || "В ожидании"} onChange={(event) => changeStatus(item, event.target.value)}>
+                        <option>В ожидании</option>
+                        <option>В работе</option>
+                        <option>Готово</option>
+                      </select>
+                      <button type="button" className="order-delete" onClick={() => remove(item)}>Удалить</button>
+                    </>
+                  )}
             </div>
           </article>
         ))}
@@ -401,14 +538,15 @@ function Customers({ db, query, setQuery, openForm }) {
   const clients = db.clients || [];
   const customers = db.customers || [];
   const normalized = query.trim().toLowerCase();
-  const rows = customers.filter((customer) => {
-    const name = `${customer.name || ""} ${customer.phone || ""}`.toLowerCase();
-    return !normalized || name.includes(normalized);
-  });
-  const fallback = !customers.length
-    ? clients.map((item) => ({ id: item.customerId || item.id, name: item.car, phone: item.phone, car: item.car }))
-    : [];
-  const visible = (rows.length ? rows : fallback).filter((customer) =>
+  const legacyCustomers = clients
+    .filter((item) => item.customerId && !customers.some((customer) => String(customer.id) === String(item.customerId)))
+    .map((item) => ({ id: item.customerId, name: item.customerName || item.car || "", phone: item.phone || "", car: item.car || "", legacy: true }));
+  const legacyWithoutId = clients
+    .filter((item) => !item.customerId)
+    .map((item) => ({ id: `legacy:${item.phone || item.id}`, name: item.car || "", phone: item.phone || "", car: item.car || "", legacy: true }));
+  const allCustomers = [...customers, ...legacyCustomers, ...legacyWithoutId]
+    .filter((customer, index, rows) => rows.findIndex((row) => String(row.id) === String(customer.id)) === index);
+  const visible = allCustomers.filter((customer) =>
     !normalized || `${customer.name || ""} ${customer.phone || ""}`.toLowerCase().includes(normalized));
 
   return (
@@ -419,8 +557,18 @@ function Customers({ db, query, setQuery, openForm }) {
       </label>
       <div className="card-list customer-list">
         {visible.map((customer) => {
-          const history = clients.filter((item) => item.customerId === customer.id || item.phone === customer.phone);
-          const debt = (db.debts || []).filter((item) => item.clientId === customer.id && !item.paid).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+          const history = clients.filter((item) =>
+            (customer.id && item.customerId === customer.id) ||
+            (customer.phone && item.phone === customer.phone) ||
+            (customer.legacy && item.id === String(customer.id).replace("legacy:", "")),
+          );
+          const historyIds = new Set(history.map((item) => String(item.id)));
+          const debt = (db.debts || []).filter((item) =>
+            !item.paid &&
+            (item.clientId === customer.id ||
+              historyIds.has(String(item.clientId)) ||
+              (customer.phone && item.clientPhone === customer.phone)),
+          ).reduce((sum, item) => sum + amountToCents(item.amount), 0);
           return (
             <article className="customer-card" key={customer.id}>
               <div className="customer-main">
@@ -450,20 +598,26 @@ function Customers({ db, query, setQuery, openForm }) {
   );
 }
 
-function Stock({ db, upsert }) {
+function Stock({ db, upsert, remove }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
   const rows = (db.warehouse || []).filter((item) => item.name?.toLowerCase().includes(query.toLowerCase()));
   const saveItem = (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     upsert({
-      id: newId(),
+      id: editing?.id || newId(),
       name: String(data.get("name")).trim(),
       qty: Number(data.get("qty") || 0),
       minQty: Number(data.get("minQty") || 0),
     });
     setOpen(false);
+    setEditing(null);
+  };
+  const editItem = (item) => {
+    setEditing(item);
+    setOpen(true);
   };
   return (
     <>
@@ -472,16 +626,16 @@ function Stock({ db, upsert }) {
           <span className="search-icon">⌕</span>
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Расходник" />
         </label>
-        <button className="icon-add" type="button" onClick={() => setOpen(true)} aria-label="Добавить расходник">+</button>
+        <button className="icon-add" type="button" onClick={() => { setEditing(null); setOpen(true); }} aria-label="Добавить расходник">+</button>
       </div>
       <div className="card-list">
         {rows.map((item) => (
-          <article className="stock-card" key={item.id}>
+          <article className={`stock-card ${Number(item.qty || 0) <= Number(item.minQty || 0) ? "low-stock" : ""}`} key={item.id} onClick={() => editItem(item)}>
             <div><h3>{item.name}</h3><p>Минимум: {item.minQty || 0}</p></div>
             <div className="stepper">
-              <button type="button" onClick={() => upsert({ ...item, qty: Math.max(0, Number(item.qty || 0) - 1) })}>−</button>
+              <button type="button" onClick={(event) => { event.stopPropagation(); upsert({ ...item, qty: Math.max(0, Number(item.qty || 0) - 1) }); }}>−</button>
               <strong>{item.qty || 0}</strong>
-              <button type="button" onClick={() => upsert({ ...item, qty: Number(item.qty || 0) + 1 })}>+</button>
+              <button type="button" onClick={(event) => { event.stopPropagation(); upsert({ ...item, qty: Number(item.qty || 0) + 1 }); }}>+</button>
             </div>
           </article>
         ))}
@@ -490,13 +644,16 @@ function Stock({ db, upsert }) {
       {open && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
           <form className="sheet" onSubmit={saveItem}>
-            <div className="sheet-head"><h2>Новый расходник</h2><button type="button" onClick={() => setOpen(false)}>Закрыть</button></div>
-            <label>Название<input name="name" required placeholder="Например: Пена APC" /></label>
+            <div className="sheet-head"><h2>{editing ? "Редактировать расходник" : "Новый расходник"}</h2><button type="button" onClick={() => setOpen(false)}>Закрыть</button></div>
+            <label>Название<input name="name" required placeholder="Например: Пена APC" defaultValue={editing?.name || ""} /></label>
             <div className="form-grid">
-              <label>Количество<input name="qty" type="number" inputMode="numeric" min="0" step="1" defaultValue="0" required /></label>
-              <label>Минимум<input name="minQty" type="number" inputMode="numeric" min="0" step="1" defaultValue="2" required /></label>
+              <label>Количество<input name="qty" type="number" inputMode="numeric" min="0" step="1" defaultValue={editing?.qty ?? 0} required /></label>
+              <label>Минимум<input name="minQty" type="number" inputMode="numeric" min="0" step="1" defaultValue={editing?.minQty ?? 2} required /></label>
             </div>
-            <button className="primary-button sticky-save" type="submit">Добавить расходник</button>
+            <button className="primary-button sticky-save" type="submit">{editing ? "Сохранить расходник" : "Добавить расходник"}</button>
+            {editing && (
+              <button type="button" className="danger-button" onClick={() => { remove(editing); setOpen(false); setEditing(null); }}>Удалить расходник</button>
+            )}
           </form>
         </div>
       )}
@@ -571,6 +728,10 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
       : statusPayment === "partial"
         ? amountToCents(paidAmount)
         : 0;
+    if (explicitPaidCents > totalCents) {
+      window.alert("Оплаченная сумма не может быть больше стоимости заказа.");
+      return;
+    }
     const value = {
       ...initial,
       id: initial.id || newId(),

@@ -78,6 +78,9 @@ function doPost(e) {
 
   try {
     if (!e?.postData?.contents) throw new Error("Request body is empty");
+    if (e?.parameter?.action === "patchCollection") {
+      return patchDatabaseCollection(e.postData.contents);
+    }
     if (e?.parameter?.action === "mergeNotifications") {
       return mergeNotifications(e.postData.contents);
     }
@@ -995,6 +998,85 @@ function migrateLegacyAutospaDb() {
   writeDatabaseSnapshot(sheet, database);
   Logger.log("AUTOSPA_DB copied to Database. The original AUTOSPA_DB backup was kept.");
   return "Migration complete. AUTOSPA_DB remains as a backup.";
+}
+
+function patchDatabaseCollection(contents) {
+  const request = JSON.parse(contents);
+  const collection = String(request?.collection || "");
+  const allowedCollections = REQUIRED_COLLECTIONS.concat(EXTENDED_COLLECTIONS);
+  if (!allowedCollections.some(function (name) { return name === collection; })) {
+    return jsonResponse({ error: "Unknown database collection" }, 400);
+  }
+  const mode = String(request?.mode || "upsert");
+  const id = String(request?.id || request?.item?.id || "");
+  if (!id) return jsonResponse({ error: "Record id is required" }, 400);
+
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+    const database = removeExpiredWindowsFromDatabase(readDatabase(), new Date()).database;
+    const rows = Array.isArray(database[collection]) ? database[collection].slice() : [];
+    const index = rows.findIndex(function (row) { return String(row?.id || "") === id; });
+    const existing = index >= 0 ? rows[index] : null;
+    const expectedRevision = request?.expectedRevision;
+    const expectedUpdatedAt = request?.expectedUpdatedAt;
+
+    if (existing && expectedRevision !== undefined && expectedRevision !== null) {
+      const actualRevision = Number(existing.revision || 0);
+      if (actualRevision !== Number(expectedRevision)) {
+        return jsonResponse({
+          error: "Запись изменена другим сотрудником",
+          conflict: {
+            id: id,
+            collection: collection,
+            current: existing,
+            expectedRevision: expectedRevision,
+          },
+        }, 409);
+      }
+    }
+    if (existing && expectedUpdatedAt) {
+      if (existing.updatedAt && String(existing.updatedAt) !== String(expectedUpdatedAt)) {
+        return jsonResponse({
+          error: "Запись изменена другим сотрудником",
+          conflict: {
+            id: id,
+            collection: collection,
+            current: existing,
+            expectedUpdatedAt: expectedUpdatedAt,
+          },
+        }, 409);
+      }
+    }
+
+    if (mode === "delete") {
+      if (index < 0) return jsonResponse({ ok: true, deleted: false, id: id }, 200);
+      rows.splice(index, 1);
+      database[collection] = rows;
+      writeDatabase(database);
+      return jsonResponse({ ok: true, deleted: true, id: id }, 200);
+    }
+
+    if (!request?.item || typeof request.item !== "object" || Array.isArray(request.item)) {
+      return jsonResponse({ error: "Record item is required" }, 400);
+    }
+    const now = new Date().toISOString();
+    const nextRevision = Number(existing?.revision || 0) + 1;
+    const item = Object.assign({}, request.item, {
+      id: id,
+      revision: nextRevision,
+      updatedAt: now,
+    });
+    if (index >= 0) rows[index] = item;
+    else rows.unshift(item);
+    database[collection] = rows;
+    writeDatabase(database);
+    return jsonResponse({ ok: true, item: item }, 200);
+  } catch (error) {
+    return jsonResponse({ error: error.message }, 400);
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
 }
 
 function readDatabase() {

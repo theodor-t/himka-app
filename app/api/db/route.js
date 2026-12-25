@@ -11,6 +11,7 @@ import {
   setLocalPreviewDatabase,
 } from "../../lib/local-preview.mjs";
 import { normalizeDatabase } from "../../lib/database.mjs";
+import { roleCanWriteCollection } from "../../lib/access-control.mjs";
 
 const getConfig = () => {
   const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
@@ -81,13 +82,85 @@ export async function POST(request) {
     const username = verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
     if (!username) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     const role = getUserRole(username);
-    if (isLocalPreviewRequest(request)) {
-      let incoming;
-      try {
-        incoming = normalizeDatabase(await request.json());
-      } catch {
-        return NextResponse.json({ error: "Invalid database payload" }, { status: 400 });
+    let incoming;
+    try {
+      incoming = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid database payload" }, { status: 400 });
+    }
+    if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+      return NextResponse.json({ error: "Invalid database payload" }, { status: 400 });
+    }
+
+    if (incoming.collection && incoming.item) {
+      if (!roleCanWriteCollection(role, incoming.collection)) {
+        return NextResponse.json({ error: "Недостаточно прав для изменения этой коллекции" }, { status: 403 });
       }
+      if (isLocalPreviewRequest(request)) {
+        const current = getLocalPreviewDatabase();
+        const rows = Array.isArray(current[incoming.collection])
+          ? current[incoming.collection].slice()
+          : [];
+        const id = String(incoming.item.id || "");
+        if (!id) return NextResponse.json({ error: "Record id is required" }, { status: 400 });
+        const index = rows.findIndex((item) => String(item.id) === id);
+        const existing = index >= 0 ? rows[index] : null;
+        if (
+          existing &&
+          incoming.expectedRevision != null &&
+          Number(existing.revision || 0) !== Number(incoming.expectedRevision)
+        ) {
+          return NextResponse.json({
+            error: "Запись изменена другим сотрудником",
+            conflict: { id, collection: incoming.collection, current: existing },
+          }, { status: 409 });
+        }
+        if (
+          existing &&
+          incoming.expectedUpdatedAt &&
+          existing.updatedAt &&
+          String(existing.updatedAt) !== String(incoming.expectedUpdatedAt)
+        ) {
+          return NextResponse.json({
+            error: "Запись изменена другим сотрудником",
+            conflict: { id, collection: incoming.collection, current: existing },
+          }, { status: 409 });
+        }
+        const now = new Date().toISOString();
+        const item = {
+          ...incoming.item,
+          id,
+          revision: Number(existing?.revision || 0) + 1,
+          updatedAt: now,
+        };
+        if (index >= 0) rows[index] = item;
+        else rows.unshift(item);
+        const database = setLocalPreviewDatabase({
+          ...current,
+          [incoming.collection]: rows,
+        });
+        return NextResponse.json({
+          ok: true,
+          item,
+          ...readableDatabaseForRole(database, role, username),
+        });
+      }
+      const { scriptUrl, apiKey } = getConfig();
+      const url = new URL(scriptUrl);
+      url.searchParams.set("key", apiKey);
+      url.searchParams.set("action", "patchCollection");
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(incoming),
+        cache: "no-store",
+        redirect: "follow",
+      });
+      return forwardResponse(response);
+    }
+
+    if (isLocalPreviewRequest(request)) {
+      incoming = normalizeDatabase(incoming);
       const current = getLocalPreviewDatabase();
       const update = databaseForRoleWrite(current, incoming, role, undefined, username);
       if (update.forbidden.length) {
@@ -121,15 +194,6 @@ export async function POST(request) {
     const currentStatus = current.status >= 400 || current.error ? current.status || 502 : 200;
     if (currentStatus >= 400) return NextResponse.json(current, { status: currentStatus });
 
-    let incoming;
-    try {
-      incoming = await request.json();
-    } catch {
-      return NextResponse.json({ error: "Invalid database payload" }, { status: 400 });
-    }
-    if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
-      return NextResponse.json({ error: "Invalid database payload" }, { status: 400 });
-    }
     const update = databaseForRoleWrite(current, incoming, role, undefined, username);
     if (update.forbidden.length) {
       return NextResponse.json(
@@ -141,6 +205,82 @@ export async function POST(request) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(update.database),
+      redirect: "follow",
+    });
+    return forwardResponse(response);
+  } catch (error) {
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(request) {
+  try {
+    const username = verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
+    if (!username) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const role = getUserRole(username);
+    let incoming;
+    try {
+      incoming = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid delete payload" }, { status: 400 });
+    }
+    if (
+      !incoming ||
+      typeof incoming !== "object" ||
+      Array.isArray(incoming) ||
+      !incoming.collection ||
+      !incoming.id
+    ) {
+      return NextResponse.json({ error: "Invalid delete payload" }, { status: 400 });
+    }
+    if (!roleCanWriteCollection(role, incoming.collection)) {
+      return NextResponse.json({ error: "Недостаточно прав для изменения этой коллекции" }, { status: 403 });
+    }
+    if (isLocalPreviewRequest(request)) {
+      const current = getLocalPreviewDatabase();
+      const sourceRows = Array.isArray(current[incoming.collection])
+        ? current[incoming.collection]
+        : [];
+      const existing = sourceRows.find((item) => String(item.id) === String(incoming.id));
+      if (
+        existing &&
+        incoming.expectedRevision != null &&
+        Number(existing.revision || 0) !== Number(incoming.expectedRevision)
+      ) {
+        return NextResponse.json({
+          error: "Запись изменена другим сотрудником",
+          conflict: { id: incoming.id, collection: incoming.collection, current: existing },
+        }, { status: 409 });
+      }
+      if (
+        existing &&
+        incoming.expectedUpdatedAt &&
+        existing.updatedAt &&
+        String(existing.updatedAt) !== String(incoming.expectedUpdatedAt)
+      ) {
+        return NextResponse.json({
+          error: "Запись изменена другим сотрудником",
+          conflict: { id: incoming.id, collection: incoming.collection, current: existing },
+        }, { status: 409 });
+      }
+      const rows = sourceRows.filter((item) => String(item.id) !== String(incoming.id));
+      const database = setLocalPreviewDatabase({ ...current, [incoming.collection]: rows });
+      return NextResponse.json(readableDatabaseForRole(database, role, username));
+    }
+    const { scriptUrl, apiKey } = getConfig();
+    const url = new URL(scriptUrl);
+    url.searchParams.set("key", apiKey);
+    url.searchParams.set("action", "patchCollection");
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        collection: incoming.collection,
+        id: incoming.id,
+        expectedUpdatedAt: incoming.expectedUpdatedAt,
+        mode: "delete",
+      }),
+      cache: "no-store",
       redirect: "follow",
     });
     return forwardResponse(response);

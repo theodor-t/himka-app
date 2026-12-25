@@ -61,6 +61,8 @@ export default function Home() {
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [syncStatus, setSyncStatus] = useState("syncing");
+  const [conflict, setConflict] = useState(null);
   const loadingRef = useRef(false);
 
   useEffect(() => {
@@ -72,11 +74,14 @@ export default function Home() {
   const load = async (quiet = false) => {
     if (!auth.user || loadingRef.current) return;
     loadingRef.current = true;
+    setSyncStatus("saving");
     try {
       const next = await apiGet("/api/db");
       setDb(next);
+      setSyncStatus("online");
       if (!quiet) setNotice("");
     } catch (error) {
+      setSyncStatus("error");
       setNotice(error.message);
     } finally {
       loadingRef.current = false;
@@ -119,6 +124,7 @@ export default function Home() {
 
   const upsert = async (collection, item, expected) => {
     setSaving(true);
+    setSyncStatus("saving");
     setNotice("");
     try {
       await apiPost("/api/db", {
@@ -129,6 +135,10 @@ export default function Home() {
       });
       await load(true);
     } catch (error) {
+      setSyncStatus(error.status === 409 ? "error" : "error");
+      if (error.conflict) {
+        setConflict({ collection, item, mode: "upsert", expected: null });
+      }
       setNotice(error.conflict
         ? "Конфликт: запись уже изменил другой сотрудник. Данные перезагружены."
         : error.message);
@@ -140,6 +150,7 @@ export default function Home() {
 
   const saveOrder = async (item) => {
     setSaving(true);
+    setSyncStatus("saving");
     setNotice("");
     try {
       await apiPost("/api/db", {
@@ -148,6 +159,24 @@ export default function Home() {
         expectedRevision: editing?.revision,
         expectedUpdatedAt: editing?.updatedAt,
       });
+      const oldUsage = new Map((editing?.stockUsage || []).map((row) => [String(row.id), Number(row.qty || 0)]));
+      const newUsage = new Map((item.stockUsage || []).map((row) => [String(row.id), Number(row.qty || 0)]));
+      const stockIds = new Set([...oldUsage.keys(), ...newUsage.keys()]);
+      for (const stockId of stockIds) {
+        const stock = (db.warehouse || []).find((row) => String(row.id) === stockId);
+        if (!stock) continue;
+        const delta = (newUsage.get(stockId) || 0) - (oldUsage.get(stockId) || 0);
+        if (!delta) continue;
+        await apiPost("/api/db", {
+          collection: "warehouse",
+          item: {
+            ...stock,
+            qty: Math.max(0, Number(stock.qty || 0) - delta),
+          },
+          expectedRevision: stock.revision,
+          expectedUpdatedAt: stock.updatedAt,
+        });
+      }
       const totalCents = amountToCents(item.servicePrice);
       const paidCents = amountToCents(item.paidAmount);
       if (paidCents > totalCents) throw new Error("Оплаченная сумма не может быть больше стоимости заказа.");
@@ -189,6 +218,10 @@ export default function Home() {
       await load(true);
       setFormOpen(false);
     } catch (error) {
+      setSyncStatus("error");
+      if (error.conflict) {
+        setConflict({ collection: "clients", item, mode: "upsert", expected: null });
+      }
       setNotice(error.conflict
         ? "Конфликт: запись уже изменил другой сотрудник."
         : error.message);
@@ -201,6 +234,7 @@ export default function Home() {
   const remove = async (collection, item) => {
     if (!window.confirm("Удалить запись?")) return;
     setSaving(true);
+    setSyncStatus("saving");
     try {
       await apiDelete("/api/db", {
         collection,
@@ -210,6 +244,10 @@ export default function Home() {
       });
       await load(true);
     } catch (error) {
+      setSyncStatus("error");
+      if (error.conflict) {
+        setConflict({ collection, item, mode: "delete", expected: null });
+      }
       setNotice(error.conflict
         ? "Конфликт: запись уже изменил другой сотрудник."
         : error.message);
@@ -254,6 +292,31 @@ export default function Home() {
     }
   };
 
+  const resolveConflictReload = async () => {
+    setConflict(null);
+    await load(true);
+  };
+
+  const resolveConflictOverwrite = async () => {
+    if (!conflict) return;
+    setSaving(true);
+    setSyncStatus("saving");
+    try {
+      if (conflict.mode === "delete") {
+        await apiDelete("/api/db", { collection: conflict.collection, id: conflict.item.id });
+      } else {
+        await apiPost("/api/db", { collection: conflict.collection, item: conflict.item });
+      }
+      setConflict(null);
+      await load(true);
+    } catch (error) {
+      setSyncStatus("error");
+      setNotice(error.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (!auth.checked) return <main className="loading-screen"><AppLoader /></main>;
   if (!auth.user) {
     return (
@@ -292,7 +355,13 @@ export default function Home() {
           <p className="eyebrow">Angel Detailing</p>
           <h1>{TABS.find(([id]) => id === tab)?.[1]}</h1>
         </div>
-        <button className="avatar-button" type="button" onClick={logout} title="Выйти">{auth.user.slice(0, 1)}</button>
+        <div className="header-actions">
+          <button className="sync-status" type="button" onClick={() => load(true)} title="Обновить сейчас" aria-label="Обновить данные">
+            <span className={`sync-dot ${syncStatus}`} />
+            <small>{syncStatus === "saving" ? "Сохранение..." : syncStatus === "error" ? "Ошибка сети" : "Онлайн"}</small>
+          </button>
+          <button className="avatar-button" type="button" onClick={logout} title="Выйти">{auth.user.slice(0, 1)}</button>
+        </div>
       </header>
 
       <section className="content">
@@ -364,6 +433,18 @@ export default function Home() {
           onSave={(item) => saveOrder(item)}
           onAddService={(item) => upsert("services", item, item)}
         />
+      )}
+      {conflict && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <section className="sheet conflict-sheet">
+            <div className="sheet-head"><h2>Запись изменилась</h2></div>
+            <p>Другой телефон обновил эту запись. Выберите, что сохранить.</p>
+            <div className="conflict-actions">
+              <button type="button" className="secondary-button" onClick={resolveConflictReload}>Обновить</button>
+              <button type="button" className="primary-button" onClick={resolveConflictOverwrite}>Сохранить мои правки</button>
+            </div>
+          </section>
+        </div>
       )}
     </main>
   );
@@ -537,6 +618,8 @@ function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatu
 function Customers({ db, query, setQuery, openForm }) {
   const clients = db.clients || [];
   const customers = db.customers || [];
+  const [sort, setSort] = useState("recent");
+  const [expanded, setExpanded] = useState("");
   const normalized = query.trim().toLowerCase();
   const legacyCustomers = clients
     .filter((item) => item.customerId && !customers.some((customer) => String(customer.id) === String(item.customerId)))
@@ -546,29 +629,83 @@ function Customers({ db, query, setQuery, openForm }) {
     .map((item) => ({ id: `legacy:${item.phone || item.id}`, name: item.car || "", phone: item.phone || "", car: item.car || "", legacy: true }));
   const allCustomers = [...customers, ...legacyCustomers, ...legacyWithoutId]
     .filter((customer, index, rows) => rows.findIndex((row) => String(row.id) === String(customer.id)) === index);
-  const visible = allCustomers.filter((customer) =>
+  const matching = allCustomers.filter((customer) =>
     !normalized || `${customer.name || ""} ${customer.phone || ""}`.toLowerCase().includes(normalized));
+  const customerMetrics = (customer) => {
+    const history = clients.filter((item) =>
+      (customer.id && item.customerId === customer.id) ||
+      (customer.phone && item.phone === customer.phone) ||
+      (customer.legacy && item.id === String(customer.id).replace("legacy:", "")),
+    );
+    const historyIds = new Set(history.map((item) => String(item.id)));
+    const paidCents = (db.incomes || [])
+      .filter((income) => {
+        if (String(income.clientId) === String(customer.id)) return true;
+        if (historyIds.has(String(income.clientId))) return true;
+        if (customer.phone && String(income.clientPhone || "") === customer.phone) return true;
+        if (income.orderId && historyIds.has(String(income.orderId))) return true;
+        if (income.debtId) {
+          const debt = (db.debts || []).find((row) => String(row.id) === String(income.debtId));
+          return debt &&
+            (String(debt.clientId) === String(customer.id) ||
+              historyIds.has(String(debt.clientId)));
+        }
+        return false;
+      })
+      .reduce((sum, income) => sum + amountToCents(income.amount), 0);
+    const debtCents = (db.debts || [])
+      .filter((item) =>
+        !item.paid &&
+        (String(item.clientId) === String(customer.id) ||
+          historyIds.has(String(item.clientId)) ||
+          (customer.phone && String(item.clientPhone || "") === customer.phone)),
+      )
+      .reduce((sum, item) => sum + amountToCents(item.amount), 0);
+    const lastVisit = history
+      .map((item) => parseDate(item.datetime))
+      .filter(Boolean)
+      .sort((first, second) => second.getTime() - first.getTime())[0] || null;
+    const vehicles = [...new Set([
+      ...history.map((item) => item.car).filter(Boolean),
+      ...((db.vehicles || []).filter((vehicle) =>
+        String(vehicle.customerId) === String(customer.id),
+      ).map((vehicle) => vehicle.makeModel || vehicle.name).filter(Boolean)),
+    ])];
+    return { history, paidCents, debtCents, lastVisit, vehicles };
+  };
+  const visible = [...matching].sort((first, second) => {
+    const firstMetrics = customerMetrics(first);
+    const secondMetrics = customerMetrics(second);
+    if (sort === "earned") return secondMetrics.paidCents - firstMetrics.paidCents;
+    if (sort === "debt") return secondMetrics.debtCents - firstMetrics.debtCents;
+    return (secondMetrics.lastVisit?.getTime() || 0) - (firstMetrics.lastVisit?.getTime() || 0);
+  });
 
   return (
     <>
-      <label className="search">
-        <span className="search-icon">⌕</span>
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Поиск по имени или телефону" />
-      </label>
+      <div className="customer-toolbar">
+        <label className="search">
+          <span className="search-icon">⌕</span>
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Поиск по имени, телефону или авто" />
+        </label>
+        <select className="customer-sort" value={sort} onChange={(event) => setSort(event.target.value)} aria-label="Сортировка клиентов">
+          <option value="recent">Недавние</option>
+          <option value="earned">Больше заработано</option>
+          <option value="debt">Должники</option>
+        </select>
+      </div>
       <div className="card-list customer-list">
         {visible.map((customer) => {
-          const history = clients.filter((item) =>
-            (customer.id && item.customerId === customer.id) ||
-            (customer.phone && item.phone === customer.phone) ||
-            (customer.legacy && item.id === String(customer.id).replace("legacy:", "")),
-          );
-          const historyIds = new Set(history.map((item) => String(item.id)));
-          const debt = (db.debts || []).filter((item) =>
-            !item.paid &&
-            (item.clientId === customer.id ||
-              historyIds.has(String(item.clientId)) ||
-              (customer.phone && item.clientPhone === customer.phone)),
-          ).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+          const metrics = customerMetrics(customer);
+          const { history, paidCents, debtCents, lastVisit, vehicles } = metrics;
+          const lastVisitText = lastVisit
+            ? lastVisit.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" })
+            : "Нет визитов";
+          const last = history
+            .slice()
+            .sort((first, second) =>
+              (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
+            )[0];
           return (
             <article className="customer-card" key={customer.id}>
               <div className="customer-main">
@@ -578,16 +715,41 @@ function Customers({ db, query, setQuery, openForm }) {
                   {customer.phone
                     ? <a href={`tel:${customer.phone}`} onClick={(event) => event.stopPropagation()}>{customer.phone}</a>
                     : <p>Телефон не указан</p>}
+                  {vehicles.length > 0 && <p className="customer-cars">{vehicles.join(" · ")}</p>}
                 </div>
               </div>
               <div className="customer-meta">
-                <small>{history.length} визитов</small>
-                {debt > 0 && <strong className="debt">Долг {money(centsToAmount(debt))}</strong>}
+                <strong>{money(centsToAmount(paidCents))}</strong>
+                <small>{history.length} визитов · {lastVisitText}</small>
+                {debtCents > 0 && <strong className="debt">Долг {money(centsToAmount(debtCents))}</strong>}
               </div>
+              <button className="history-toggle" type="button" onClick={() => setExpanded((current) => current === customer.id ? "" : customer.id)}>
+                {expanded === customer.id ? "Скрыть историю" : "История визитов"}
+              </button>
+              {expanded === customer.id && (
+                <div className="customer-history">
+                  {history
+                    .slice()
+                    .sort((first, second) =>
+                      (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
+                    )
+                    .map((visit) => (
+                      <article key={visit.id}>
+                        <strong>{visit.car || "Автомобиль"}</strong>
+                        <span>{parseDate(visit.datetime)?.toLocaleDateString("ru-RU") || "Дата не указана"} · {visit.service || "Услуга"}</span>
+                        <small>{money(visit.servicePrice || 0)}</small>
+                      </article>
+                    ))}
+                  {!history.length && <p>Визитов пока нет</p>}
+                </div>
+              )}
               <button className="repeat-button" type="button" onClick={() => openForm({
                 customerId: customer.id,
-                car: history[0]?.car || "",
+                car: vehicles[0] || last?.car || "",
                 phone: customer.phone || "",
+                service: last?.service || "",
+                servicePrice: last?.servicePrice || "",
+                comment: last?.comment || "",
               })}>Повторная запись</button>
             </article>
           );
@@ -714,6 +876,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
   const [paidAmount, setPaidAmount] = useState(item?.paidAmount || "");
   const [serviceOpen, setServiceOpen] = useState(false);
   const [services, setServices] = useState(db.services || []);
+  const [stockDraft, setStockDraft] = useState(item?.stockUsage || []);
   const initial = item?.presetCustomer ? {
     car: item.presetCustomer?.car || "",
     phone: item.presetCustomer?.phone || "",
@@ -744,6 +907,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
       paidAmount: centsToAmount(explicitPaidCents),
       status: String(data.get("status")),
       comment: String(data.get("comment")).trim(),
+      stockUsage: stockDraft,
       customerId: initial.customerId || "",
       vehicleId: initial.vehicleId || "",
       author: initial.author || "",
@@ -818,6 +982,32 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
         </fieldset>
         {statusPayment === "partial" && (
           <label>Оплачено сейчас<input type="number" inputMode="decimal" min="0" step="0.01" value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} placeholder="Сумма предоплаты" /></label>
+        )}
+        {(db.warehouse || []).length > 0 && (
+          <fieldset className="stock-usage">
+            <legend>Списать расходники</legend>
+            {(db.warehouse || []).map((stock) => {
+              const usage = stockDraft.find((row) => row.id === stock.id)?.qty || 0;
+              return (
+                <div className="stock-usage-row" key={stock.id}>
+                  <div><strong>{stock.name}</strong><small>Остаток: {stock.qty || 0}</small></div>
+                  <div className="mini-stepper">
+                    <button type="button" onClick={() => setStockDraft((current) => {
+                      const next = Math.max(0, usage - 1);
+                      return next
+                        ? [...current.filter((row) => row.id !== stock.id), { id: stock.id, name: stock.name, qty: next }]
+                        : current.filter((row) => row.id !== stock.id);
+                    })}>−</button>
+                    <strong>{usage}</strong>
+                    <button type="button" onClick={() => setStockDraft((current) => {
+                      const next = Math.min(Number(stock.qty || 0), usage + 1);
+                      return [...current.filter((row) => row.id !== stock.id), { id: stock.id, name: stock.name, qty: next }];
+                    })}>+</button>
+                  </div>
+                </div>
+              );
+            })}
+          </fieldset>
         )}
         <label>Комментарий<textarea name="comment" rows="3" defaultValue={initial.comment || ""} placeholder="Особенности работы" /></label>
         <button className="primary-button sticky-save" type="submit" disabled={saving}>{saving ? "Сохранение" : "Сохранить"}</button>

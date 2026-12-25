@@ -22,6 +22,24 @@ test("technician sees no financial or employee administration records", () => {
   assert.equal(database.incomes.length, 1);
 });
 
+test("video description legacy data is hidden from APIs and immutable through app writes", () => {
+  const current = {
+    clients: [],
+    videoDescriptions: [{ id: "legacy-video", caption: "Keep in storage" }],
+  };
+  const visible = readableDatabaseForRole(current, "admin");
+  const result = databaseForRoleWrite(
+    current,
+    { ...visible, clients: [{ id: "new-client" }], videoDescriptions: [] },
+    "admin",
+  );
+
+  assert.equal("videoDescriptions" in visible, false);
+  assert.deepEqual(result.forbidden, []);
+  assert.deepEqual(result.database.videoDescriptions, current.videoDescriptions);
+  assert.equal(roleCanWriteCollection("admin", "videoDescriptions"), false);
+});
+
 test("technician can update shop operations without overwriting hidden finance data", () => {
   const current = {
     clients: [{ id: "c1" }],

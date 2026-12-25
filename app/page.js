@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiGet, apiPost } from "./lib/api-client.mjs";
 import { amountToCents, centsToAmount, localDateTimeValue, money, parseDate } from "./lib/format.mjs";
+import { buildDeleteOrderOperations, buildOrderOperations } from "./lib/order-operations.mjs";
 
 const TABS = [
   ["today", "Сегодня"],
@@ -75,7 +76,7 @@ export default function Home() {
   const load = async (quiet = false) => {
     if (!auth.user || loadingRef.current) return;
     loadingRef.current = true;
-    setSyncStatus("saving");
+    setSyncStatus("syncing");
     try {
       const next = await apiGet("/api/db");
       setDb(next);
@@ -136,6 +137,7 @@ export default function Home() {
         expectedUpdatedAt: expected?.updatedAt,
       });
       await load(true);
+      return true;
     } catch (error) {
       setSyncStatus(error.status === 409 ? "error" : "error");
       if (error.conflict) {
@@ -145,101 +147,34 @@ export default function Home() {
         ? "Конфликт: запись уже изменил другой сотрудник. Данные перезагружены."
         : error.message);
       await load(true);
+      return false;
     } finally {
       setSaving(false);
       setBusyLabel("");
-      setBusyLabel("");
+      setSyncStatus((current) => current === "saving" ? "online" : current);
     }
   };
 
-  const saveOrder = async (item) => {
+  const saveOrder = async (item, sourceEditing = editing) => {
     setSaving(true);
     setBusyLabel("Сохраняю запись...");
     setSyncStatus("saving");
     setNotice("");
+    let operations = [];
     try {
-      await apiPost("/api/db", {
-        collection: "clients",
-        item,
-        expectedRevision: editing?.revision,
-        expectedUpdatedAt: editing?.updatedAt,
-      });
-      if (!editing?.id) {
-        const itemTime = parseDate(item.datetime)?.getTime();
-        const matchingWindow = (db.windows || []).find((window) =>
-          parseDate(window.datetime)?.getTime() === itemTime,
-        );
-        if (matchingWindow) {
-          await apiDelete("/api/db", {
-            collection: "windows",
-            id: matchingWindow.id,
-            expectedRevision: matchingWindow.revision,
-            expectedUpdatedAt: matchingWindow.updatedAt,
-          });
-        }
+      operations = buildOrderOperations({ item, editing: sourceEditing, database: db });
+      if (operations.some((operation) =>
+        operation.collection === "incomes" && amountToCents(operation.item.amount) < 0,
+      ) && !window.confirm("Оплаченная сумма уменьшится. Добавить отрицательную корректировку дохода, сохранив историю оплат?")) {
+        return;
       }
-      const oldUsage = new Map((editing?.stockUsage || []).map((row) => [String(row.id), Number(row.qty || 0)]));
-      const newUsage = new Map((item.stockUsage || []).map((row) => [String(row.id), Number(row.qty || 0)]));
-      const stockIds = new Set([...oldUsage.keys(), ...newUsage.keys()]);
-      for (const stockId of stockIds) {
-        const stock = (db.warehouse || []).find((row) => String(row.id) === stockId);
-        if (!stock) continue;
-        const delta = (newUsage.get(stockId) || 0) - (oldUsage.get(stockId) || 0);
-        if (!delta) continue;
-        await apiPost("/api/db", {
-          collection: "warehouse",
-          item: {
-            ...stock,
-            qty: Math.max(0, Number(stock.qty || 0) - delta),
-          },
-          expectedRevision: stock.revision,
-          expectedUpdatedAt: stock.updatedAt,
-        });
-      }
-      const totalCents = amountToCents(item.servicePrice);
-      const paidCents = amountToCents(item.paidAmount);
-      if (paidCents > totalCents) throw new Error("Оплаченная сумма не может быть больше стоимости заказа.");
-
-      if (editing?.id) {
-        for (const income of (db.incomes || []).filter((row) => row.orderId === item.id)) {
-          await apiDelete("/api/db", { collection: "incomes", id: income.id, expectedRevision: income.revision, expectedUpdatedAt: income.updatedAt });
-        }
-        for (const debt of (db.debts || []).filter((row) => row.orderId === item.id)) {
-          await apiDelete("/api/db", { collection: "debts", id: debt.id, expectedRevision: debt.revision, expectedUpdatedAt: debt.updatedAt });
-        }
-      }
-      if (paidCents > 0) {
-        await apiPost("/api/db", {
-          collection: "incomes",
-          item: {
-            id: newId(),
-            clientId: item.id,
-            orderId: item.id,
-            amount: centsToAmount(paidCents),
-            date: new Date().toISOString(),
-          },
-        });
-      }
-      const debtCents = Math.max(0, totalCents - paidCents);
-      if (debtCents > 0) {
-        await apiPost("/api/db", {
-          collection: "debts",
-          item: {
-            id: newId(),
-            clientId: item.id,
-            orderId: item.id,
-            amount: centsToAmount(debtCents),
-            paid: false,
-            date: new Date().toISOString(),
-          },
-        });
-      }
+      await apiPost("/api/db", { operations });
       await load(true);
       setFormOpen(false);
     } catch (error) {
       setSyncStatus("error");
       if (error.conflict) {
-        setConflict({ collection: "clients", item, mode: "upsert", expected: null });
+        setConflict({ mode: "batch", operations });
       }
       setNotice(error.conflict
         ? "Конфликт: запись уже изменил другой сотрудник."
@@ -247,67 +182,83 @@ export default function Home() {
       await load(true);
     } finally {
       setSaving(false);
+      setBusyLabel("");
+      setSyncStatus((current) => current === "saving" ? "online" : current);
     }
   };
 
   const remove = async (collection, item) => {
-    if (!window.confirm("Удалить запись?")) return;
+    if (!window.confirm("Удалить запись?")) return false;
     setSaving(true);
     setSyncStatus("saving");
+    setBusyLabel("Удаляю запись...");
+    let operations = [];
     try {
-      await apiDelete("/api/db", {
-        collection,
-        id: item.id,
-        expectedRevision: item.revision,
-        expectedUpdatedAt: item.updatedAt,
-      });
+      if (collection === "clients") {
+        operations = buildDeleteOrderOperations({ order: item, database: db });
+        await apiPost("/api/db", { operations });
+      } else {
+        await apiDelete("/api/db", {
+          collection,
+          id: item.id,
+          expectedRevision: item.revision,
+          expectedUpdatedAt: item.updatedAt,
+        });
+      }
       await load(true);
+      return true;
     } catch (error) {
       setSyncStatus("error");
       if (error.conflict) {
-        setConflict({ collection, item, mode: "delete", expected: null });
+        if (collection === "clients") setConflict({ mode: "batch", operations });
+        else setConflict({ collection, item, mode: "delete", expected: null });
       }
       setNotice(error.conflict
         ? "Конфликт: запись уже изменил другой сотрудник."
         : error.message);
       await load(true);
+      return false;
     } finally {
       setSaving(false);
+      setBusyLabel("");
+      setSyncStatus((current) => current === "saving" ? "online" : current);
     }
   };
 
   const markDebtPaid = async (debt) => {
     setSaving(true);
+    setBusyLabel("Регистрирую оплату...");
+    setSyncStatus("saving");
+    let operations = [];
     try {
-      await apiPost("/api/db", {
-        collection: "debts",
-        item: { ...debt, paid: true },
-        expectedRevision: debt.revision,
-        expectedUpdatedAt: debt.updatedAt,
-      });
-      const alreadyPaid = (db.incomes || []).some((income) =>
-        String(income.debtId) === String(debt.id) ||
-        String(income.orderId) === String(debt.orderId),
-      );
-      if (!alreadyPaid) {
-        await apiPost("/api/db", {
-          collection: "incomes",
-          item: {
-            id: newId(),
-            debtId: debt.id,
-            clientId: debt.clientId,
-            orderId: debt.orderId || "",
-            amount: debt.amount,
-            date: new Date().toISOString(),
-          },
-        });
-      }
+      const income = {
+        id: newId(),
+        debtId: debt.id,
+        clientId: debt.clientId,
+        orderId: debt.orderId || "",
+        amount: debt.amount,
+        date: new Date().toISOString(),
+      };
+      operations = [
+        {
+          collection: "debts",
+          id: String(debt.id),
+          item: { ...debt, paid: true },
+          expectedRevision: debt.revision,
+          expectedUpdatedAt: debt.updatedAt,
+        },
+        { collection: "incomes", id: income.id, item: income },
+      ];
+      await apiPost("/api/db", { operations });
       await load(true);
     } catch (error) {
+      if (error.conflict) setConflict({ mode: "batch", operations });
       setNotice(error.conflict ? "Конфликт: долг уже изменил другой сотрудник." : error.message);
       await load(true);
     } finally {
       setSaving(false);
+      setBusyLabel("");
+      setSyncStatus((current) => current === "saving" ? "online" : current);
     }
   };
 
@@ -323,6 +274,9 @@ export default function Home() {
     try {
       if (conflict.mode === "delete") {
         await apiDelete("/api/db", { collection: conflict.collection, id: conflict.item.id });
+      } else if (conflict.mode === "batch") {
+        const operations = conflict.operations.map(({ expectedRevision, expectedUpdatedAt, ...operation }) => operation);
+        await apiPost("/api/db", { operations });
       } else {
         await apiPost("/api/db", { collection: conflict.collection, item: conflict.item });
       }
@@ -333,6 +287,7 @@ export default function Home() {
       setNotice(error.message);
     } finally {
       setSaving(false);
+      setSyncStatus((current) => current === "saving" ? "online" : current);
     }
   };
 
@@ -377,7 +332,7 @@ export default function Home() {
         <div className="header-actions">
           <button className="sync-status" type="button" onClick={() => load(true)} title="Обновить сейчас" aria-label="Обновить данные">
             <span className={`sync-dot ${syncStatus}`} />
-            <small>{syncStatus === "saving" ? "Сохранение..." : syncStatus === "error" ? "Ошибка сети" : "Онлайн"}</small>
+            <small>{syncStatus === "saving" ? "Сохранение..." : syncStatus === "syncing" ? "Обновление..." : syncStatus === "error" ? "Ошибка сети" : "Онлайн"}</small>
           </button>
           <button className="avatar-button" type="button" onClick={logout} title="Выйти">{auth.user.slice(0, 1)}</button>
         </div>
@@ -408,8 +363,14 @@ export default function Home() {
             appointments={appointments}
             orderTab={orderTab}
             setOrderTab={setOrderTab}
+            saving={saving}
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
-            changeStatus={(item, status) => upsert("clients", { ...item, status }, item)}
+            changeStatus={(item, status) => {
+              const paid = (db.incomes || [])
+                .filter((income) => String(income.orderId || income.clientId || "") === String(item.id) && income.voided !== true)
+                .reduce((sum, income) => sum + amountToCents(income.amount), 0);
+              saveOrder({ ...item, status, paidAmount: centsToAmount(paid) }, item);
+            }}
             markDebtPaid={markDebtPaid}
             remove={(item) => remove("clients", item)}
           />
@@ -426,12 +387,17 @@ export default function Home() {
           <Stock
             db={db}
             saving={saving}
-            upsert={(item) => upsert("warehouse", item, item)}
+            upsert={(item, expected) => upsert("warehouse", item, expected)}
             remove={(item) => remove("warehouse", item)}
           />
         )}
         {tab === "finance" && (
-          <Finance db={db} saving={saving} upsert={(collection, item) => upsert(collection, item, item)} />
+          <Finance
+            db={db}
+            saving={saving}
+            upsert={(collection, item, expected) => upsert(collection, item, expected)}
+            remove={remove}
+          />
         )}
       </section>
 
@@ -458,7 +424,7 @@ export default function Home() {
           saving={saving}
           onClose={() => setFormOpen(false)}
           onSave={(item) => saveOrder(item)}
-          onAddService={(item) => upsert("services", item, item)}
+          onAddService={(item, expected) => upsert("services", item, expected)}
         />
       )}
       {conflict && (
@@ -479,8 +445,8 @@ export default function Home() {
 
 function Today({ db, appointments, openForm, changeStatus, upsert, remove, saving }) {
   const today = appointments.filter((item) => sameDay(item.datetime));
-  const cash = (db.incomes || []).filter((item) => sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const debts = (db.debts || []).filter((item) => !item.paid && sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const cash = (db.incomes || []).filter((item) => item.voided !== true && sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const debts = (db.debts || []).filter((item) => !item.paid && item.voided !== true && sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const [windowOpen, setWindowOpen] = useState(false);
   const [copyNotice, setCopyNotice] = useState("");
   const activeWindows = (db.windows || []).filter((item) => {
@@ -489,13 +455,13 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
   }).sort((first, second) =>
     (parseDate(first.datetime)?.getTime() || 0) - (parseDate(second.datetime)?.getTime() || 0),
   );
-  const createWindow = (event) => {
+  const createWindow = async (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const datetime = String(data.get("datetime"));
     if (!datetime) return;
-    upsert({ id: newId(), datetime, comment: String(data.get("comment") || "") });
-    setWindowOpen(false);
+    const saved = await upsert({ id: newId(), datetime, comment: String(data.get("comment") || "") });
+    if (saved) setWindowOpen(false);
   };
   const copyWindows = async () => {
     const text = activeWindows.length
@@ -537,7 +503,7 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
                   <strong>{date ? date.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" }) : item.datetime}</strong>
                   <small>{date ? date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : ""}</small>
                 </div>
-                <button type="button" onClick={() => openForm({ datetime: item.datetime })}>Записать сюда</button>
+                <button type="button" onClick={() => openForm({ datetime: item.datetime, windowId: item.id })}>Записать сюда</button>
                 <button type="button" className="window-remove" aria-label="Удалить окно" onClick={() => remove(item)}>×</button>
               </article>
             );
@@ -597,13 +563,18 @@ function StatusDot({ status }) {
   return <span className={`status-dot ${type}`} />;
 }
 
-function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatus, remove, markDebtPaid }) {
+function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatus, remove, markDebtPaid, saving }) {
   const rows = useMemo(() => {
     if (orderTab === "today") return appointments.filter((item) => sameDay(item.datetime));
     if (orderTab === "work") return appointments.filter((item) => isWork(item.status));
     if (orderTab === "done") return appointments.filter((item) => isDone(item.status));
-    return (db.debts || []).filter((item) => !item.paid).map((debt) =>
-      ({ ...debt, car: appointments.find((item) => String(item.id) === String(debt.clientId))?.car || "Клиент" }));
+    return (db.debts || []).filter((item) => !item.paid && item.voided !== true).map((debt) =>
+      ({
+        ...debt,
+        car: appointments.find((item) =>
+          String(item.id) === String(debt.orderId || debt.clientId),
+        )?.car || "Клиент",
+      }));
   }, [appointments, db.debts, orderTab]);
 
   return (
@@ -626,15 +597,15 @@ function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatu
             <div className="card-side">
               <strong>{money(orderTab === "debts" ? item.amount : item.servicePrice || 0)}</strong>
               {orderTab === "debts"
-                ? <button type="button" className="small-button" onClick={() => markDebtPaid(item)}>Оплачен</button>
+                ? <button type="button" className="small-button" disabled={saving} onClick={() => markDebtPaid(item)}>{saving ? "Сохранение..." : "Оплачен"}</button>
                 : (
                     <>
-                      <select className="status-select" value={item.status || "В ожидании"} onChange={(event) => changeStatus(item, event.target.value)}>
+                      <select className="status-select" disabled={saving} value={item.status || "В ожидании"} onChange={(event) => changeStatus(item, event.target.value)}>
                         <option>В ожидании</option>
                         <option>В работе</option>
                         <option>Готово</option>
                       </select>
-                      <button type="button" className="order-delete" onClick={() => remove(item)}>Удалить</button>
+                      <button type="button" className="order-delete" disabled={saving} onClick={() => remove(item)}>Удалить</button>
                     </>
                   )}
             </div>
@@ -671,6 +642,7 @@ function Customers({ db, query, setQuery, openForm }) {
     const historyIds = new Set(history.map((item) => String(item.id)));
     const paidCents = (db.incomes || [])
       .filter((income) => {
+        if (income.voided === true) return false;
         if (String(income.clientId) === String(customer.id)) return true;
         if (historyIds.has(String(income.clientId))) return true;
         if (customer.phone && String(income.clientPhone || "") === customer.phone) return true;
@@ -684,14 +656,31 @@ function Customers({ db, query, setQuery, openForm }) {
         return false;
       })
       .reduce((sum, income) => sum + amountToCents(income.amount), 0);
-    const debtCents = (db.debts || [])
-      .filter((item) =>
-        !item.paid &&
-        (String(item.clientId) === String(customer.id) ||
-          historyIds.has(String(item.clientId)) ||
-          (customer.phone && String(item.clientPhone || "") === customer.phone)),
+    const debtCents = history.reduce((sum, visit) => {
+      const visitPaid = (db.incomes || [])
+        .filter((income) =>
+          income.voided !== true &&
+          (String(income.orderId || "") === String(visit.id) ||
+            String(income.clientId || "") === String(visit.id)),
+        )
+        .reduce((total, income) => total + amountToCents(income.amount), 0);
+      const quotedBalance = Math.max(0, amountToCents(visit.servicePrice) - visitPaid);
+      const recordedBalance = (db.debts || [])
+        .filter((debt) =>
+          !debt.paid && debt.voided !== true &&
+          String(debt.orderId || debt.clientId || "") === String(visit.id),
+        )
+        .reduce((total, debt) => total + amountToCents(debt.amount), 0);
+      return sum + Math.max(quotedBalance, recordedBalance);
+    }, 0);
+    const linkedVisitIds = new Set(history.map((visit) => String(visit.id)));
+    const customerDebt = (db.debts || [])
+      .filter((debt) =>
+        !debt.paid && debt.voided !== true &&
+        String(debt.clientId || "") === String(customer.id) &&
+        !linkedVisitIds.has(String(debt.orderId || debt.clientId || "")),
       )
-      .reduce((sum, item) => sum + amountToCents(item.amount), 0);
+      .reduce((sum, debt) => sum + amountToCents(debt.amount), 0);
     const lastVisit = history
       .map((item) => parseDate(item.datetime))
       .filter(Boolean)
@@ -702,7 +691,7 @@ function Customers({ db, query, setQuery, openForm }) {
         String(vehicle.customerId) === String(customer.id),
       ).map((vehicle) => vehicle.makeModel || vehicle.name).filter(Boolean)),
     ])];
-    return { history, paidCents, debtCents, lastVisit, vehicles };
+    return { history, paidCents, debtCents: debtCents + customerDebt, lastVisit, vehicles };
   };
   const visible = [...matching].sort((first, second) => {
     const firstMetrics = customerMetrics(first);
@@ -796,15 +785,17 @@ function Stock({ db, upsert, remove, saving }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const rows = (db.warehouse || []).filter((item) => item.name?.toLowerCase().includes(query.toLowerCase()));
-  const saveItem = (event) => {
+  const saveItem = async (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    upsert({
+    const saved = await upsert({
+      ...editing,
       id: editing?.id || newId(),
       name: String(data.get("name")).trim(),
       qty: Number(data.get("qty") || 0),
       minQty: Number(data.get("minQty") || 0),
-    });
+    }, editing);
+    if (!saved) return;
     setOpen(false);
     setEditing(null);
   };
@@ -847,41 +838,10 @@ function Stock({ db, upsert, remove, saving }) {
               {saving ? "Сохранение..." : editing ? "Сохранить расходник" : "Добавить расходник"}
             </button>
             {editing && (
-              <button type="button" className="danger-button" onClick={() => { remove(editing); setOpen(false); setEditing(null); }}>Удалить расходник</button>
-            )}
-          </form>
-        </div>
-      )}
-      {serviceOpen && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setServiceOpen(false)}>
-          <form className="sheet" onSubmit={saveService}>
-            <div className="sheet-head"><h2>{editingService ? "Редактировать услугу" : "Новая услуга"}</h2><button type="button" onClick={() => setServiceOpen(false)}>Закрыть</button></div>
-            <label>Название<input name="name" required defaultValue={editingService?.name || ""} placeholder="Полировка кузова" /></label>
-            <div className="form-grid">
-              <label>Цена, MDL<input name="price" type="number" inputMode="decimal" min="0" step="0.01" required defaultValue={editingService?.price || ""} /></label>
-              <label>Длительность, мин<input name="duration" type="number" inputMode="numeric" min="1" step="1" defaultValue={editingService?.duration || 60} /></label>
-            </div>
-            <button className="primary-button sticky-save" type="submit" disabled={saving}>
-              {saving ? "Сохранение..." : "Сохранить услугу"}
-            </button>
-            {editingService && (
-              <button type="button" className="danger-button" onClick={() => upsert("services", { ...editingService, archived: true })}>Скрыть услугу</button>
-            )}
-          </form>
-        </div>
-      )}
-      {videoOpen && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setVideoOpen(false)}>
-          <form className="sheet" onSubmit={saveVideo}>
-            <div className="sheet-head"><h2>{editingVideo ? "Редактировать описание" : "Новое описание"}</h2><button type="button" onClick={() => setVideoOpen(false)}>Закрыть</button></div>
-            <label>Название<input name="title" required defaultValue={editingVideo?.title || ""} placeholder="Результат полировки" /></label>
-            <label>Описание<textarea name="caption" rows="5" required defaultValue={editingVideo?.caption || ""} placeholder="Короткий текст для видео..." /></label>
-            <label>Хештеги<input name="hashtags" defaultValue={editingVideo?.hashtags || ""} placeholder="#angeldetailing #detailing" /></label>
-            <button className="primary-button sticky-save" type="submit" disabled={saving}>
-              {saving ? "Сохранение..." : "Сохранить описание"}
-            </button>
-            {editingVideo && (
-              <button type="button" className="danger-button" onClick={() => upsert("videoDescriptions", { ...editingVideo, archived: true })}>Скрыть описание</button>
+              <button type="button" className="danger-button" disabled={saving} onClick={async () => {
+                const removed = await remove(editing);
+                if (removed) { setOpen(false); setEditing(null); }
+              }}>Удалить расходник</button>
             )}
           </form>
         </div>
@@ -890,111 +850,139 @@ function Stock({ db, upsert, remove, saving }) {
   );
 }
 
-function Finance({ db, upsert, saving }) {
+function Finance({ db, upsert, remove, saving }) {
   const [open, setOpen] = useState(false);
-  const [serviceOpen, setServiceOpen] = useState(false);
-  const [videoOpen, setVideoOpen] = useState(false);
-  const [editingService, setEditingService] = useState(null);
-  const [editingVideo, setEditingVideo] = useState(null);
-  const income = (db.incomes || []).reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const expense = (db.expenses || []).reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const withdrawal = (db.withdrawals || []).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const [editing, setEditing] = useState(null);
+  const [period, setPeriod] = useState("all");
+  const incomeRows = db.incomes || [];
+  const expenseRows = db.expenses || [];
+  const withdrawalRows = db.withdrawals || [];
+  const periodFilter = (item) => {
+    if (period === "all") return true;
+    const date = parseDate(item.date || item.datetime);
+    if (!date) return String(item.periodKey || "").startsWith(period);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+    return key === period;
+  };
+  const incomes = incomeRows.filter((item) => item.voided !== true && periodFilter(item));
+  const expenses = expenseRows.filter(periodFilter);
+  const withdrawals = withdrawalRows.filter(periodFilter);
+  const income = incomes.reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const expense = expenses.reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const withdrawal = withdrawals.reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const debt = (db.debts || [])
+    .filter((item) => !item.paid && item.voided !== true && periodFilter(item))
+    .reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const periodKeys = [...new Set([
+    ...[...incomeRows, ...expenseRows, ...withdrawalRows].map((item) => {
+      const date = parseDate(item.date || item.datetime);
+      return date
+        ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`
+        : String(item.periodKey || "");
+    }).filter(Boolean),
+  ])].sort((first, second) => second.localeCompare(first));
   const saveTransaction = (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const collection = String(data.get("collection"));
+    const collection = editing?.collection || String(data.get("collection"));
+    if (!["expenses", "withdrawals"].includes(collection)) return;
+    const amount = amountToCents(data.get("amount"));
+    if (amount <= 0) return;
+    const selectedDate = String(data.get("date") || "");
+    const transactionDate = selectedDate
+      ? new Date(`${selectedDate}T12:00:00`).toISOString()
+      : new Date().toISOString();
     const item = {
-      id: newId(),
-      amount: centsToAmount(amountToCents(data.get("amount"))),
-      date: new Date().toISOString(),
-      periodKey: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`,
+      ...editing,
+      id: editing?.id || newId(),
+      amount: centsToAmount(amount),
+      date: transactionDate,
+      periodKey: selectedDate.slice(0, 7),
       category: String(data.get("category") || ""),
       comment: String(data.get("comment") || ""),
     };
-    upsert(collection, item);
-    setOpen(false);
-  };
-  const saveService = (event) => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    upsert("services", {
-      id: editingService?.id || newId(),
-      name: String(data.get("name")).trim(),
-      price: centsToAmount(amountToCents(data.get("price"))),
-      duration: Number(data.get("duration") || 60),
+    upsert(collection, item, editing).then((saved) => {
+      if (!saved) return;
+      setOpen(false);
+      setEditing(null);
     });
-    setServiceOpen(false);
-    setEditingService(null);
   };
-  const saveVideo = (event) => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    upsert("videoDescriptions", {
-      id: editingVideo?.id || newId(),
-      title: String(data.get("title")).trim(),
-      caption: String(data.get("caption")).trim(),
-      hashtags: String(data.get("hashtags")).trim(),
-      updatedAt: new Date().toISOString(),
-    });
-    setVideoOpen(false);
-    setEditingVideo(null);
+  const operations = [
+    ...incomes.map((item) => ({ ...item, collection: "incomes", type: "Доход" })),
+    ...expenses.map((item) => ({ ...item, collection: "expenses", type: "Расход" })),
+    ...withdrawals.map((item) => ({ ...item, collection: "withdrawals", type: "Вывод" })),
+  ].sort((first, second) =>
+    (parseDate(second.date || second.datetime)?.getTime() || 0) -
+      (parseDate(first.date || first.datetime)?.getTime() || 0),
+  );
+  const dateInputValue = (value) => {
+    const date = parseDate(value);
+    if (!date) return "";
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   };
   return (
     <>
+      <label className="finance-period">
+        Период
+        <select value={period} onChange={(event) => setPeriod(event.target.value)}>
+          <option value="all">Все время</option>
+          {periodKeys.map((key) => <option key={key} value={key}>{key}</option>)}
+        </select>
+      </label>
       <div className="metrics finance-metrics">
-        <Metric label="Доход" value={money(centsToAmount(income))} />
-        <Metric label="Расход" value={money(centsToAmount(expense))} />
-        <Metric label="Вывод" value={money(centsToAmount(withdrawal))} />
+        <Metric label="Доходы" value={money(centsToAmount(income))} />
+        <Metric label="Расходы" value={money(centsToAmount(expense))} />
+        <Metric label="Долги" value={money(centsToAmount(debt))} />
       </div>
       <section className="profit-card">
         <span>Чистая прибыль</span>
         <strong>{money(centsToAmount(income - expense - withdrawal))}</strong>
+        <small>Доходы − расходы − выводы ({money(centsToAmount(withdrawal))})</small>
       </section>
-      <section className="finance-tools">
-        <div className="finance-tools-head">
-          <div><p className="eyebrow">Прайс</p><h2>Услуги</h2></div>
-          <button type="button" className="text-button" onClick={() => { setEditingService(null); setServiceOpen(true); }}>+ Услуга</button>
-        </div>
-        <div className="compact-list">
-          {(db.services || []).filter((service) => service.archived !== true).map((service) => (
-            <article key={service.id}>
-              <div><strong>{service.name}</strong><small>{service.duration || 60} мин</small></div>
-              <strong>{money(service.price || 0)}</strong>
-              <button type="button" onClick={() => { setEditingService(service); setServiceOpen(true); }}>Изменить</button>
-            </article>
-          ))}
-          {!(db.services || []).length && <p className="windows-empty">Услуг пока нет</p>}
-        </div>
+      <div className="finance-actions">
+        <button className="primary-button" type="button" onClick={() => { setEditing({ collection: "expenses" }); setOpen(true); }}>+ Расход</button>
+        <button className="secondary-button" type="button" onClick={() => { setEditing({ collection: "withdrawals" }); setOpen(true); }}>+ Вывод</button>
+      </div>
+      <section className="operation-list">
+        {operations.map((item) => (
+          <article key={item.id}>
+            <div>
+              <strong>{item.type}</strong>
+              <small>{parseDate(item.date || item.datetime)?.toLocaleDateString("ru-RU") || "Дата не указана"}{item.category ? ` · ${item.category}` : ""}</small>
+              {item.comment && <small>{item.comment}</small>}
+            </div>
+            <strong className={item.collection === "incomes" ? "operation-income" : ""}>
+              {item.collection === "incomes" ? "+" : "−"}{money(item.amount)}
+            </strong>
+            {item.collection !== "incomes" && (
+              <div className="operation-actions">
+                <button type="button" onClick={() => { setEditing({ ...item }); setOpen(true); }}>Изменить</button>
+                <button type="button" className="order-delete" onClick={() => remove(item.collection, item)}>Удалить</button>
+              </div>
+            )}
+          </article>
+        ))}
+        {!operations.length && <Empty title="Нет операций" text="Оплаты, расходы и выводы появятся здесь." />}
       </section>
-      <section className="finance-tools">
-        <div className="finance-tools-head">
-          <div><p className="eyebrow">Контент</p><h2>Описание для видео</h2></div>
-          <button type="button" className="text-button" onClick={() => { setEditingVideo(null); setVideoOpen(true); }}>+ Описание</button>
-        </div>
-        <div className="compact-list video-list">
-          {(db.videoDescriptions || []).filter((video) => video.archived !== true).map((video) => (
-            <article key={video.id}>
-              <div><strong>{video.title}</strong><small>{video.caption}</small></div>
-              <button type="button" onClick={async () => {
-                await copyText([video.caption, video.hashtags].filter(Boolean).join("\n\n"));
-              }}>Копировать</button>
-              <button type="button" onClick={() => { setEditingVideo(video); setVideoOpen(true); }}>Изменить</button>
-            </article>
-          ))}
-          {!(db.videoDescriptions || []).length && <p className="windows-empty">Описание появится здесь</p>}
-        </div>
-      </section>
-      <button className="primary-button" type="button" onClick={() => setOpen(true)}>Добавить транзакцию</button>
       {open && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
           <form className="sheet" onSubmit={saveTransaction}>
-            <div className="sheet-head"><h2>Новая транзакция</h2><button type="button" onClick={() => setOpen(false)}>Закрыть</button></div>
-            <label>Тип<select name="collection"><option value="incomes">Доход</option><option value="expenses">Расход</option><option value="withdrawals">Вывод средств</option></select></label>
-            <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" required /></label>
-            <label>Категория<input name="category" /></label>
-            <label>Комментарий<textarea name="comment" rows="3" /></label>
+            <div className="sheet-head">
+              <h2>{editing?.id ? "Редактировать операцию" : editing?.collection === "withdrawals" ? "Новый вывод" : "Новый расход"}</h2>
+              <button type="button" onClick={() => { setOpen(false); setEditing(null); }}>Закрыть</button>
+            </div>
+            {!editing?.id && (
+              <label>Тип<select name="collection" defaultValue={editing?.collection || "expenses"}>
+                <option value="expenses">Расход</option>
+                <option value="withdrawals">Вывод средств</option>
+              </select></label>
+            )}
+            <label>Дата<input name="date" type="date" defaultValue={dateInputValue(editing?.date) || dateInputValue(new Date())} required /></label>
+            <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" defaultValue={editing?.amount ?? ""} required /></label>
+            <label>Категория<input name="category" defaultValue={editing?.category || ""} /></label>
+            <label>Комментарий<textarea name="comment" rows="3" defaultValue={editing?.comment || ""} /></label>
             <button className="primary-button sticky-save" type="submit" disabled={saving}>
-              {saving ? "Сохранение..." : "Сохранить"}
+              {saving ? "Сохранение..." : editing?.id ? "Сохранить изменения" : "Сохранить"}
             </button>
           </form>
         </div>
@@ -1004,9 +992,27 @@ function Finance({ db, upsert, saving }) {
 }
 
 function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
-  const [statusPayment, setStatusPayment] = useState(item?.paymentStatus || "not_paid");
-  const [paidAmount, setPaidAmount] = useState(item?.paidAmount || "");
+  const ledgerPaid = item?.id
+    ? (db.incomes || [])
+      .filter((income) =>
+        String(income.orderId || income.clientId || "") === String(item.id) && income.voided !== true,
+      )
+      .reduce((sum, income) => sum + amountToCents(income.amount), 0)
+    : amountToCents(item?.paidAmount);
+  const initialStatus = item?.id
+    ? ledgerPaid >= amountToCents(item.servicePrice) && ledgerPaid > 0
+      ? "paid"
+      : ledgerPaid > 0
+        ? "partial"
+        : "not_paid"
+    : item?.paymentStatus || "not_paid";
+  const [statusPayment, setStatusPayment] = useState(initialStatus);
+  const [paidAmount, setPaidAmount] = useState(
+    item?.id ? centsToAmount(ledgerPaid) : item?.paidAmount || "",
+  );
   const [serviceOpen, setServiceOpen] = useState(false);
+  const [editingService, setEditingService] = useState(null);
+  const [serviceDraft, setServiceDraft] = useState({ name: "", price: "", duration: 60 });
   const [services, setServices] = useState(db.services || []);
   const [stockDraft, setStockDraft] = useState(item?.stockUsage || []);
   const initial = item?.presetCustomer ? {
@@ -1019,11 +1025,11 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
     const now = new Date();
     const totalCents = amountToCents(data.get("amount"));
     const explicitPaidCents = statusPayment === "paid"
-      ? totalCents
+      ? item?.id ? Math.max(totalCents, ledgerPaid) : totalCents
       : statusPayment === "partial"
         ? amountToCents(paidAmount)
         : 0;
-    if (explicitPaidCents > totalCents) {
+    if (explicitPaidCents > totalCents && explicitPaidCents !== ledgerPaid) {
       window.alert("Оплаченная сумма не может быть больше стоимости заказа.");
       return;
     }
@@ -1040,6 +1046,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
       status: String(data.get("status")),
       comment: String(data.get("comment")).trim(),
       stockUsage: stockDraft,
+      windowId: initial.windowId || "",
       customerId: initial.customerId || "",
       vehicleId: initial.vehicleId || "",
       author: initial.author || "",
@@ -1053,28 +1060,39 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
     const amount = event.currentTarget.form.elements.amount;
     amount.value = String(service.price || "");
   };
-  const addService = (event) => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const name = String(data.get("name")).trim();
-    const price = centsToAmount(amountToCents(data.get("price")));
-    if (!name) return;
+  const addService = async () => {
+    const name = serviceDraft.name.trim();
+    if (
+      !name ||
+      serviceDraft.price === "" ||
+      !Number.isFinite(Number(serviceDraft.price)) ||
+      Number(serviceDraft.price) < 0
+    ) {
+      window.alert("Укажите название услуги и корректную цену.");
+      return;
+    }
     const service = {
-      id: newId(),
+      ...editingService,
+      id: editingService?.id || newId(),
       name,
-      price,
-      duration: Number(data.get("duration") || 60),
+      price: centsToAmount(amountToCents(serviceDraft.price)),
+      duration: Number(serviceDraft.duration || 60),
     };
-    setServices((current) => [...current, service]);
-    onAddService?.(service);
-    setServiceOpen(false);
+    const saved = await onAddService?.(service, editingService);
+    if (saved === false) return;
+    setServices((current) => [
+      ...current.filter((row) => row.id !== service.id),
+      service,
+    ]);
+    setEditingService(null);
+    setServiceDraft({ name: "", price: "", duration: 60 });
   };
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !saving && onClose()}>
       <form className="sheet order-form" onSubmit={submit}>
         <div className="sheet-head">
           <div><p className="eyebrow">{initial.id ? "Редактирование" : "Новая запись"}</p><h2>Заказ / запись</h2></div>
-          <button type="button" onClick={onClose}>Закрыть</button>
+          <button type="button" disabled={saving} onClick={onClose}>Закрыть</button>
         </div>
         <div className="form-grid">
           <label>Автомобиль<input name="car" defaultValue={initial.car || ""} placeholder="BMW M5" required /></label>
@@ -1090,20 +1108,40 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
           <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={initial.servicePrice || ""} /></label>
           <label>Статус заказа<select name="status" defaultValue={initial.status || "В ожидании"}><option>В ожидании</option><option>В работе</option><option>Готово</option></select></label>
         </div>
-        <button className="secondary-button" type="button" onClick={() => setServiceOpen(true)}>+ Добавить услугу в прайс</button>
+        <button className="secondary-button" type="button" onClick={() => { setEditingService(null); setServiceDraft({ name: "", price: "", duration: 60 }); setServiceOpen((current) => !current); }}>
+          {serviceOpen ? "Скрыть управление услугами" : "Управление услугами"}
+        </button>
         {serviceOpen && (
           <div className="inline-form">
-            <form onSubmit={addService}>
-              <label>Название<input name="name" required placeholder="Полировка кузова" /></label>
+            <div className="service-manager-list">
+              {services.filter((service) => service.archived !== true).map((service) => (
+                <article key={service.id}>
+                  <span>{service.name} · {money(service.price || 0)}</span>
+                  <button type="button" onClick={() => {
+                    setEditingService(service);
+                    setServiceDraft({ name: service.name, price: String(service.price || ""), duration: service.duration || 60 });
+                  }}>Изменить</button>
+                  <button type="button" disabled={saving} onClick={async () => {
+                    const archived = { ...service, archived: true };
+                    const saved = await onAddService?.(archived, service);
+                    if (saved !== false) {
+                      setServices((current) => current.map((row) => row.id === service.id ? archived : row));
+                    }
+                  }}>Скрыть</button>
+                </article>
+              ))}
+            </div>
+            <div className="service-add-fields">
+              <label>Название<input value={serviceDraft.name} onChange={(event) => setServiceDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Полировка кузова" /></label>
               <div className="form-grid">
-                <label>Цена, MDL<input name="price" type="number" inputMode="decimal" min="0" step="0.01" required /></label>
-                <label>Длительность, мин<input name="duration" type="number" inputMode="numeric" min="1" step="1" defaultValue="60" /></label>
+                <label>Цена, MDL<input value={serviceDraft.price} onChange={(event) => setServiceDraft((current) => ({ ...current, price: event.target.value }))} type="number" inputMode="decimal" min="0" step="0.01" /></label>
+                <label>Длительность, мин<input value={serviceDraft.duration} onChange={(event) => setServiceDraft((current) => ({ ...current, duration: event.target.value }))} type="number" inputMode="numeric" min="1" step="1" /></label>
               </div>
-              <div className="inline-actions">
-                <button type="button" onClick={() => setServiceOpen(false)}>Отмена</button>
-                <button type="submit" disabled={saving}>{saving ? "Сохранение..." : "Сохранить услугу"}</button>
-              </div>
-            </form>
+            </div>
+            <div className="inline-actions">
+              <button type="button" onClick={() => { setServiceOpen(false); setEditingService(null); }}>Закрыть</button>
+              <button type="button" disabled={saving} onClick={addService}>{saving ? "Сохранение..." : editingService ? "Сохранить услугу" : "Добавить услугу"}</button>
+            </div>
           </div>
         )}
         <fieldset className="payment-picker">

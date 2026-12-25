@@ -163,6 +163,82 @@ export async function POST(request) {
       return NextResponse.json({ error: "Invalid database payload" }, { status: 400 });
     }
 
+    if (Array.isArray(incoming.operations)) {
+      if (!incoming.operations.length || incoming.operations.some((operation) =>
+        !operation?.collection || !roleCanWriteCollection(role, operation.collection),
+      )) {
+        return NextResponse.json(
+          { error: "Недостаточно прав для изменения одной или нескольких коллекций" },
+          { status: 403 },
+        );
+      }
+      if (isLocalPreviewRequest(request)) {
+        const current = getLocalPreviewDatabase();
+        const collections = Object.fromEntries(
+          [...new Set(incoming.operations.map((operation) => operation.collection))]
+            .map((collection) => [collection, [...(current[collection] || [])]]),
+        );
+        for (const operation of incoming.operations) {
+          const rows = collections[operation.collection];
+          const id = String(operation.id || operation.item?.id || "");
+          if (!id) return NextResponse.json({ error: "Record id is required" }, { status: 400 });
+          const index = rows.findIndex((item) => String(item.id) === id);
+          const existing = index >= 0 ? rows[index] : null;
+          if (
+            existing &&
+            operation.expectedRevision != null &&
+            Number(existing.revision || 0) !== Number(operation.expectedRevision)
+          ) {
+            return NextResponse.json({
+              error: "Запись изменена другим сотрудником",
+              conflict: { id, collection: operation.collection, current: existing },
+            }, { status: 409 });
+          }
+          if (
+            existing &&
+            operation.expectedUpdatedAt &&
+            existing.updatedAt &&
+            String(existing.updatedAt) !== String(operation.expectedUpdatedAt)
+          ) {
+            return NextResponse.json({
+              error: "Запись изменена другим сотрудником",
+              conflict: { id, collection: operation.collection, current: existing },
+            }, { status: 409 });
+          }
+          if (operation.mode === "delete") {
+            if (index >= 0) rows.splice(index, 1);
+            continue;
+          }
+          if (!operation.item || typeof operation.item !== "object" || Array.isArray(operation.item)) {
+            return NextResponse.json({ error: "Record item is required" }, { status: 400 });
+          }
+          const item = {
+            ...operation.item,
+            id,
+            revision: Number(existing?.revision || 0) + 1,
+            updatedAt: new Date().toISOString(),
+          };
+          if (index >= 0) rows[index] = item;
+          else rows.unshift(item);
+        }
+        const database = setLocalPreviewDatabase({ ...current, ...collections });
+        return NextResponse.json(readableDatabaseForRole(database, role, username));
+      }
+
+      const { scriptUrl, apiKey } = getConfig();
+      const url = new URL(scriptUrl);
+      url.searchParams.set("key", apiKey);
+      url.searchParams.set("action", "patchCollections");
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(incoming),
+        cache: "no-store",
+        redirect: "follow",
+      });
+      return forwardResponse(response);
+    }
+
     if (incoming.collection && incoming.item) {
       if (!roleCanWriteCollection(role, incoming.collection)) {
         return NextResponse.json({ error: "Недостаточно прав для изменения этой коллекции" }, { status: 403 });

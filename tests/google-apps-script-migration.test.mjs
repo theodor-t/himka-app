@@ -68,6 +68,25 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
     insertSheet: () => sheet,
   };
   const context = {
+    ContentService: {
+      MimeType: { JSON: "application/json" },
+      createTextOutput: (content) => ({
+        content,
+        setMimeType() { return this; },
+      }),
+    },
+    LockService: {
+      getScriptLock: () => ({
+        waitLock() {},
+        hasLock: () => true,
+        releaseLock() {},
+      }),
+    },
+    Utilities: {
+      formatDate: (date) => date.toISOString(),
+      getUuid: () => "test-id",
+    },
+    Session: { getScriptTimeZone: () => "UTC" },
     Logger: { log: (message) => logs.push(message) },
     PropertiesService: {
       getScriptProperties: () => ({
@@ -85,6 +104,8 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
     migrate: () => context.migrateLegacyAutospaDb(),
     read: () => context.readDatabase(),
     write: (database) => context.writeDatabase(database),
+    patchCollections: (request) =>
+      JSON.parse(context.patchDatabaseCollections(JSON.stringify(request)).content),
     getCell: () => cells.get("1,1") || "",
     getCellAt: (row, column) => cells.get(`${row},${column}`) || "",
     getLegacyValue: () => properties.AUTOSPA_DB,
@@ -135,6 +156,76 @@ test("database snapshots larger than a sheet cell are stored in chunks and remai
   const migration = createMigrationContext({
     legacyValue: "{}",
     initialCell: JSON.stringify({ schemaVersion: 5, customers: [] }),
+  });
+
+  test("multi-collection patch applies all changes in one revision-checked write", () => {
+    const initial = {
+      schemaVersion: 5,
+      clients: [{ id: "visit-1", revision: 2, updatedAt: "order-v2" }],
+      warehouse: [{ id: "soap", qty: 4, revision: 3, updatedAt: "stock-v3" }],
+    };
+    const migration = createMigrationContext({
+      legacyValue: "{}",
+      initialCell: JSON.stringify(initial),
+    });
+
+    const response = migration.patchCollections({
+      operations: [
+        {
+          collection: "clients",
+          id: "visit-1",
+          item: { id: "visit-1", status: "Готово" },
+          expectedRevision: 2,
+          expectedUpdatedAt: "order-v2",
+        },
+        {
+          collection: "warehouse",
+          id: "soap",
+          item: { id: "soap", qty: 2 },
+          expectedRevision: 3,
+          expectedUpdatedAt: "stock-v3",
+        },
+      ],
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(migration.read().clients[0].revision, 3);
+    assert.equal(migration.read().clients[0].status, "Готово");
+    assert.equal(migration.read().warehouse[0].qty, 2);
+    assert.equal(migration.read().warehouse[0].revision, 4);
+  });
+
+  test("multi-collection conflict leaves every collection unchanged", () => {
+    const initial = {
+      schemaVersion: 5,
+      clients: [{ id: "visit-1", revision: 2 }],
+      warehouse: [{ id: "soap", qty: 4, revision: 3 }],
+    };
+    const migration = createMigrationContext({
+      legacyValue: "{}",
+      initialCell: JSON.stringify(initial),
+    });
+
+    const response = migration.patchCollections({
+      operations: [
+        {
+          collection: "clients",
+          id: "visit-1",
+          item: { id: "visit-1", status: "Готово" },
+          expectedRevision: 2,
+        },
+        {
+          collection: "warehouse",
+          id: "soap",
+          item: { id: "soap", qty: 2 },
+          expectedRevision: 2,
+        },
+      ],
+    });
+
+    assert.equal(response.status, 409);
+    assert.equal(migration.read().clients[0].status, undefined);
+    assert.equal(migration.read().warehouse[0].qty, 4);
   });
   const database = migration.read();
   database.customers = [{ id: "customer-1", notes: "x".repeat(90_000) }];

@@ -81,6 +81,9 @@ function doPost(e) {
     if (e?.parameter?.action === "patchCollection") {
       return patchDatabaseCollection(e.postData.contents);
     }
+    if (e?.parameter?.action === "patchCollections") {
+      return patchDatabaseCollections(e.postData.contents);
+    }
     if (e?.parameter?.action === "mergeNotifications") {
       return mergeNotifications(e.postData.contents);
     }
@@ -1072,6 +1075,95 @@ function patchDatabaseCollection(contents) {
     database[collection] = rows;
     writeDatabase(database);
     return jsonResponse({ ok: true, item: item }, 200);
+  } catch (error) {
+    return jsonResponse({ error: error.message }, 400);
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
+function patchDatabaseCollections(contents) {
+  const request = JSON.parse(contents);
+  const operations = request?.operations;
+  const allowedCollections = REQUIRED_COLLECTIONS.concat(EXTENDED_COLLECTIONS);
+  if (!Array.isArray(operations) || !operations.length) {
+    return jsonResponse({ error: "Collection operations are required" }, 400);
+  }
+  const operationKeys = new Set();
+  for (const operation of operations) {
+    if (!allowedCollections.some(function (name) { return name === operation?.collection; })) {
+      return jsonResponse({ error: "Unknown database collection" }, 400);
+    }
+    const id = String(operation?.id || operation?.item?.id || "");
+    if (!id) {
+      return jsonResponse({ error: "Record id is required" }, 400);
+    }
+    const key = String(operation.collection) + ":" + id;
+    if (operationKeys.has(key)) {
+      return jsonResponse({ error: "A record can only be changed once per request" }, 400);
+    }
+    operationKeys.add(key);
+    if (operation.mode !== "delete" &&
+        (!operation.item || typeof operation.item !== "object" || Array.isArray(operation.item))) {
+      return jsonResponse({ error: "Record item is required" }, 400);
+    }
+  }
+
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+    const database = removeExpiredWindowsFromDatabase(readDatabase(), new Date()).database;
+    const changes = [];
+    for (const operation of operations) {
+      const collection = String(operation.collection);
+      const id = String(operation.id || operation.item.id);
+      const rows = Array.isArray(database[collection]) ? database[collection].slice() : [];
+      const index = rows.findIndex(function (row) { return String(row?.id || "") === id; });
+      const existing = index >= 0 ? rows[index] : null;
+      if (existing && operation.expectedRevision != null &&
+          Number(existing.revision || 0) !== Number(operation.expectedRevision)) {
+        return jsonResponse({
+          error: "Запись изменена другим сотрудником",
+          conflict: { id: id, collection: collection, current: existing },
+        }, 409);
+      }
+      if (existing && operation.expectedUpdatedAt && existing.updatedAt &&
+          String(existing.updatedAt) !== String(operation.expectedUpdatedAt)) {
+        return jsonResponse({
+          error: "Запись изменена другим сотрудником",
+          conflict: { id: id, collection: collection, current: existing },
+        }, 409);
+      }
+      changes.push({ operation: operation, collection: collection, id: id, rows: rows, index: index, existing: existing });
+    }
+
+    const now = new Date().toISOString();
+    for (const change of changes) {
+      const operation = change.operation;
+      if (operation.mode === "delete") {
+        if (change.index >= 0) change.rows.splice(change.index, 1);
+        database[change.collection] = change.rows;
+        continue;
+      }
+      const item = Object.assign({}, operation.item, {
+        id: change.id,
+        revision: Number(change.existing?.revision || 0) + 1,
+        updatedAt: now,
+      });
+      if (change.index >= 0) change.rows[change.index] = item;
+      else change.rows.unshift(item);
+      database[change.collection] = change.rows;
+      change.item = item;
+    }
+    writeDatabase(database);
+    return jsonResponse({
+      ok: true,
+      results: changes.map(function (change) {
+        return change.operation.mode === "delete"
+          ? { collection: change.collection, id: change.id, deleted: change.index >= 0 }
+          : { collection: change.collection, item: change.item };
+      }),
+    }, 200);
   } catch (error) {
     return jsonResponse({ error: error.message }, 400);
   } finally {

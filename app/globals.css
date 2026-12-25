@@ -731,6 +731,19 @@ textarea:focus {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.finance-period {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.finance-period select {
+  min-height: 46px;
+}
+
 .profit-card {
   min-height: 94px;
   display: grid;
@@ -744,70 +757,88 @@ textarea:focus {
   font-size: 24px;
 }
 
-.finance-tools {
+.profit-card small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.finance-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.operation-list {
   display: grid;
   gap: 8px;
+}
+
+.operation-list > article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
 }
 
-.finance-tools-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.finance-tools-head h2 {
-  margin: 0;
-  font-size: 17px;
-}
-
-.compact-list {
+.operation-list > article > div:first-child {
   display: grid;
-  gap: 6px;
-}
-
-.compact-list article {
-  min-height: 58px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface-2);
-}
-
-.compact-list article > div {
   min-width: 0;
-  display: grid;
   gap: 3px;
 }
 
-.compact-list article small {
-  overflow: hidden;
+.operation-list small {
   color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-.compact-list article button {
+.operation-income {
+  color: #86c9a2;
+}
+
+.operation-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.operation-actions button,
+.service-manager-list button {
   min-height: 44px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--accent-bg);
   color: var(--text);
-  padding: 0 8px;
+  padding: 0 12px;
   font-size: 11px;
   font-weight: 700;
 }
 
-.video-list article {
-  grid-template-columns: minmax(0, 1fr) auto auto;
+.service-manager-list {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.service-manager-list article {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding: 4px 4px 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.service-manager-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 
 .empty-state {

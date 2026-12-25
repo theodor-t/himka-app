@@ -35,7 +35,11 @@ async function parseResponse(response) {
     throw new Error(`Некорректный ответ сервера (${response.status})`);
   }
   if (!response.ok || payload?.error) {
-    const error = new Error(payload?.error || `Ошибка сервера (${response.status})`);
+    const serverError = String(payload?.error || "");
+    const friendlyError = serverError.includes("Invalid collection")
+      ? "Google Apps Script нужно обновить до новой версии"
+      : serverError || `Ошибка сервера (${response.status})`;
+    const error = new Error(friendlyError);
     error.status = payload?.status || response.status;
     error.conflict = payload?.conflict || null;
     throw error;

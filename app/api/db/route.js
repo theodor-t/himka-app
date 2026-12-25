@@ -38,6 +38,77 @@ const forwardResponse = async (response) => {
   return NextResponse.json(payload, { status });
 };
 
+async function appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, username }) {
+  const readUrl = new URL(scriptUrl);
+  readUrl.searchParams.set("key", apiKey);
+  const currentResponse = await fetch(readUrl, { cache: "no-store", redirect: "follow" });
+  const currentBody = await currentResponse.text();
+  let current;
+  try {
+    current = JSON.parse(currentBody);
+  } catch {
+    throw new Error("Google не вернул корректную базу");
+  }
+  if (current.status >= 400 || current.error) {
+    throw new Error(current.error || "Google не доступен");
+  }
+
+  const collection = String(incoming.collection);
+  const id = String(incoming.item?.id || incoming.id || "");
+  if (!id) throw new Error("Record id is required");
+  const rows = Array.isArray(current[collection]) ? current[collection].slice() : [];
+  const index = rows.findIndex((item) => String(item.id) === id);
+  const existing = index >= 0 ? rows[index] : null;
+
+  if (incoming.expectedRevision != null && existing) {
+    if (Number(existing.revision || 0) !== Number(incoming.expectedRevision)) {
+      return NextResponse.json({
+        error: "Запись изменена другим сотрудником",
+        conflict: { id, collection, current: existing },
+      }, { status: 409 });
+    }
+  }
+  if (incoming.expectedUpdatedAt && existing?.updatedAt &&
+      String(existing.updatedAt) !== String(incoming.expectedUpdatedAt)) {
+    return NextResponse.json({
+      error: "Запись изменена другим сотрудником",
+      conflict: { id, collection, current: existing },
+    }, { status: 409 });
+  }
+
+  if (incoming.mode === "delete") {
+    if (index >= 0) rows.splice(index, 1);
+  } else {
+    const now = new Date().toISOString();
+    const item = {
+      ...incoming.item,
+      id,
+      revision: Number(existing?.revision || 0) + 1,
+      updatedAt: now,
+    };
+    if (index >= 0) rows[index] = item;
+    else rows.unshift(item);
+  }
+  const merged = { ...current, [collection]: rows };
+  const update = databaseForRoleWrite(current, merged, role, undefined, username);
+  if (update.forbidden.length) {
+    return NextResponse.json({
+      error: `Недостаточно прав для изменения данных: ${update.forbidden.join(", ")}`,
+    }, { status: 403 });
+  }
+
+  const writeUrl = new URL(scriptUrl);
+  writeUrl.searchParams.set("key", apiKey);
+  const writeResponse = await fetch(writeUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(update.database),
+    cache: "no-store",
+    redirect: "follow",
+  });
+  return forwardResponse(writeResponse);
+}
+
 export async function GET(request) {
   try {
     const username = verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
@@ -156,6 +227,18 @@ export async function POST(request) {
         cache: "no-store",
         redirect: "follow",
       });
+      let compatibilityPayload = null;
+      try {
+        compatibilityPayload = await response.clone().json();
+      } catch {
+        compatibilityPayload = null;
+      }
+      if (
+        response.status === 400 &&
+        String(compatibilityPayload?.error || "").includes("Invalid collection")
+      ) {
+        return appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, username });
+      }
       return forwardResponse(response);
     }
 
@@ -283,6 +366,29 @@ export async function DELETE(request) {
       cache: "no-store",
       redirect: "follow",
     });
+    let compatibilityPayload = null;
+    try {
+      compatibilityPayload = await response.clone().json();
+    } catch {
+      compatibilityPayload = null;
+    }
+    if (
+      response.status === 400 &&
+      String(compatibilityPayload?.error || "").includes("Invalid collection")
+    ) {
+      return appsScriptPointFallback({
+        scriptUrl,
+        apiKey,
+        incoming: {
+          collection: incoming.collection,
+          id: incoming.id,
+          mode: "delete",
+          expectedUpdatedAt: incoming.expectedUpdatedAt,
+        },
+        role,
+        username,
+      });
+    }
     return forwardResponse(response);
   } catch (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

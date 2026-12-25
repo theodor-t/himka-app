@@ -345,7 +345,7 @@ function Customers({ db, query, setQuery, openForm }) {
   const customers = db.customers || [];
   const normalized = query.trim().toLowerCase();
   const rows = customers.filter((customer) => {
-    const name = `${customer.name || ""} ${customer.phone || ""}`.toLower();
+    const name = `${customer.name || ""} ${customer.phone || ""}`.toLowerCase();
     return !normalized || name.includes(normalized);
   });
   const fallback = !customers.length

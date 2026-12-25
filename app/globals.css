@@ -744,6 +744,72 @@ textarea:focus {
   font-size: 24px;
 }
 
+.finance-tools {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.finance-tools-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.finance-tools-head h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.compact-list {
+  display: grid;
+  gap: 6px;
+}
+
+.compact-list article {
+  min-height: 58px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.compact-list article > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.compact-list article small {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-list article button {
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--text);
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.video-list article {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
 .empty-state {
   min-height: 130px;
   display: grid;
@@ -772,6 +838,36 @@ textarea:focus {
 .notice.error {
   border-color: #5d4141;
   color: #e1bbbb;
+}
+
+.action-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 86px);
+  z-index: 90;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  transform: translateX(-50%);
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #171b20;
+  color: var(--text);
+  box-shadow: 0 10px 30px #0007;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.toast-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid #5b6571;
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: app-loader-spin 0.75s linear infinite;
 }
 
 .floating-add {

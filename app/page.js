@@ -63,6 +63,7 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [syncStatus, setSyncStatus] = useState("syncing");
   const [conflict, setConflict] = useState(null);
+  const [busyLabel, setBusyLabel] = useState("");
   const loadingRef = useRef(false);
 
   useEffect(() => {
@@ -124,6 +125,7 @@ export default function Home() {
 
   const upsert = async (collection, item, expected) => {
     setSaving(true);
+    setBusyLabel(collection === "windows" ? "Сохраняю окно..." : collection === "warehouse" ? "Обновляю склад..." : collection === "services" ? "Сохраняю услугу..." : "Сохраняю...");
     setSyncStatus("saving");
     setNotice("");
     try {
@@ -145,11 +147,14 @@ export default function Home() {
       await load(true);
     } finally {
       setSaving(false);
+      setBusyLabel("");
+      setBusyLabel("");
     }
   };
 
   const saveOrder = async (item) => {
     setSaving(true);
+    setBusyLabel("Сохраняю запись...");
     setSyncStatus("saving");
     setNotice("");
     try {
@@ -159,6 +164,20 @@ export default function Home() {
         expectedRevision: editing?.revision,
         expectedUpdatedAt: editing?.updatedAt,
       });
+      if (!editing?.id) {
+        const itemTime = parseDate(item.datetime)?.getTime();
+        const matchingWindow = (db.windows || []).find((window) =>
+          parseDate(window.datetime)?.getTime() === itemTime,
+        );
+        if (matchingWindow) {
+          await apiDelete("/api/db", {
+            collection: "windows",
+            id: matchingWindow.id,
+            expectedRevision: matchingWindow.revision,
+            expectedUpdatedAt: matchingWindow.updatedAt,
+          });
+        }
+      }
       const oldUsage = new Map((editing?.stockUsage || []).map((row) => [String(row.id), Number(row.qty || 0)]));
       const newUsage = new Map((item.stockUsage || []).map((row) => [String(row.id), Number(row.qty || 0)]));
       const stockIds = new Set([...oldUsage.keys(), ...newUsage.keys()]);
@@ -366,10 +385,17 @@ export default function Home() {
 
       <section className="content">
         {notice && <div className="notice error">{notice}</div>}
+        {saving && (
+          <div className="action-toast" role="status" aria-live="polite">
+            <span className="toast-spinner" />
+            {busyLabel || "Выполняется сохранение..."}
+          </div>
+        )}
         {tab === "today" && (
           <Today
             db={db}
             appointments={appointments}
+            saving={saving}
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
             changeStatus={(item, status) => upsert("clients", { ...item, status }, item)}
             upsert={(item) => upsert("windows", item, item)}
@@ -399,12 +425,13 @@ export default function Home() {
         {tab === "stock" && (
           <Stock
             db={db}
+            saving={saving}
             upsert={(item) => upsert("warehouse", item, item)}
             remove={(item) => remove("warehouse", item)}
           />
         )}
         {tab === "finance" && (
-          <Finance db={db} upsert={(collection, item) => upsert(collection, item, item)} />
+          <Finance db={db} saving={saving} upsert={(collection, item) => upsert(collection, item, item)} />
         )}
       </section>
 
@@ -450,7 +477,7 @@ export default function Home() {
   );
 }
 
-function Today({ db, appointments, openForm, changeStatus, upsert, remove }) {
+function Today({ db, appointments, openForm, changeStatus, upsert, remove, saving }) {
   const today = appointments.filter((item) => sameDay(item.datetime));
   const cash = (db.incomes || []).filter((item) => sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const debts = (db.debts || []).filter((item) => !item.paid && sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
@@ -495,8 +522,10 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove }) {
         <div className="windows-head">
           <div><p className="eyebrow">Свободное время</p><h2>Окна</h2></div>
           <div className="windows-actions">
-            <button type="button" className="text-button" onClick={copyWindows}>{copyNotice || "Скопировать"}</button>
-            <button type="button" className="text-button" onClick={() => setWindowOpen(true)}>+ Окно</button>
+            <button type="button" className="text-button" onClick={copyWindows}>
+              {copyNotice || "Скопировать сообщение"}
+            </button>
+            <button type="button" className="text-button" onClick={() => setWindowOpen(true)} disabled={saving}>+ Окно</button>
           </div>
         </div>
         <div className="window-list">
@@ -522,7 +551,9 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove }) {
             <div className="sheet-head"><h2>Новое свободное окно</h2><button type="button" onClick={() => setWindowOpen(false)}>Закрыть</button></div>
             <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(new Date(Date.now() + 3600000))} required /></label>
             <label>Комментарий<input name="comment" placeholder="Например: 1 час" /></label>
-            <button className="primary-button sticky-save" type="submit">Добавить окно</button>
+            <button className="primary-button sticky-save" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : "Добавить окно"}
+            </button>
           </form>
         </div>
       )}
@@ -760,7 +791,7 @@ function Customers({ db, query, setQuery, openForm }) {
   );
 }
 
-function Stock({ db, upsert, remove }) {
+function Stock({ db, upsert, remove, saving }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -812,9 +843,45 @@ function Stock({ db, upsert, remove }) {
               <label>Количество<input name="qty" type="number" inputMode="numeric" min="0" step="1" defaultValue={editing?.qty ?? 0} required /></label>
               <label>Минимум<input name="minQty" type="number" inputMode="numeric" min="0" step="1" defaultValue={editing?.minQty ?? 2} required /></label>
             </div>
-            <button className="primary-button sticky-save" type="submit">{editing ? "Сохранить расходник" : "Добавить расходник"}</button>
+            <button className="primary-button sticky-save" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : editing ? "Сохранить расходник" : "Добавить расходник"}
+            </button>
             {editing && (
               <button type="button" className="danger-button" onClick={() => { remove(editing); setOpen(false); setEditing(null); }}>Удалить расходник</button>
+            )}
+          </form>
+        </div>
+      )}
+      {serviceOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setServiceOpen(false)}>
+          <form className="sheet" onSubmit={saveService}>
+            <div className="sheet-head"><h2>{editingService ? "Редактировать услугу" : "Новая услуга"}</h2><button type="button" onClick={() => setServiceOpen(false)}>Закрыть</button></div>
+            <label>Название<input name="name" required defaultValue={editingService?.name || ""} placeholder="Полировка кузова" /></label>
+            <div className="form-grid">
+              <label>Цена, MDL<input name="price" type="number" inputMode="decimal" min="0" step="0.01" required defaultValue={editingService?.price || ""} /></label>
+              <label>Длительность, мин<input name="duration" type="number" inputMode="numeric" min="1" step="1" defaultValue={editingService?.duration || 60} /></label>
+            </div>
+            <button className="primary-button sticky-save" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : "Сохранить услугу"}
+            </button>
+            {editingService && (
+              <button type="button" className="danger-button" onClick={() => upsert("services", { ...editingService, archived: true })}>Скрыть услугу</button>
+            )}
+          </form>
+        </div>
+      )}
+      {videoOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setVideoOpen(false)}>
+          <form className="sheet" onSubmit={saveVideo}>
+            <div className="sheet-head"><h2>{editingVideo ? "Редактировать описание" : "Новое описание"}</h2><button type="button" onClick={() => setVideoOpen(false)}>Закрыть</button></div>
+            <label>Название<input name="title" required defaultValue={editingVideo?.title || ""} placeholder="Результат полировки" /></label>
+            <label>Описание<textarea name="caption" rows="5" required defaultValue={editingVideo?.caption || ""} placeholder="Короткий текст для видео..." /></label>
+            <label>Хештеги<input name="hashtags" defaultValue={editingVideo?.hashtags || ""} placeholder="#angeldetailing #detailing" /></label>
+            <button className="primary-button sticky-save" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : "Сохранить описание"}
+            </button>
+            {editingVideo && (
+              <button type="button" className="danger-button" onClick={() => upsert("videoDescriptions", { ...editingVideo, archived: true })}>Скрыть описание</button>
             )}
           </form>
         </div>
@@ -823,8 +890,12 @@ function Stock({ db, upsert, remove }) {
   );
 }
 
-function Finance({ db, upsert }) {
+function Finance({ db, upsert, saving }) {
   const [open, setOpen] = useState(false);
+  const [serviceOpen, setServiceOpen] = useState(false);
+  const [videoOpen, setVideoOpen] = useState(false);
+  const [editingService, setEditingService] = useState(null);
+  const [editingVideo, setEditingVideo] = useState(null);
   const income = (db.incomes || []).reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const expense = (db.expenses || []).reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const withdrawal = (db.withdrawals || []).reduce((sum, item) => sum + amountToCents(item.amount), 0);
@@ -843,6 +914,31 @@ function Finance({ db, upsert }) {
     upsert(collection, item);
     setOpen(false);
   };
+  const saveService = (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    upsert("services", {
+      id: editingService?.id || newId(),
+      name: String(data.get("name")).trim(),
+      price: centsToAmount(amountToCents(data.get("price"))),
+      duration: Number(data.get("duration") || 60),
+    });
+    setServiceOpen(false);
+    setEditingService(null);
+  };
+  const saveVideo = (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    upsert("videoDescriptions", {
+      id: editingVideo?.id || newId(),
+      title: String(data.get("title")).trim(),
+      caption: String(data.get("caption")).trim(),
+      hashtags: String(data.get("hashtags")).trim(),
+      updatedAt: new Date().toISOString(),
+    });
+    setVideoOpen(false);
+    setEditingVideo(null);
+  };
   return (
     <>
       <div className="metrics finance-metrics">
@@ -854,6 +950,40 @@ function Finance({ db, upsert }) {
         <span>Чистая прибыль</span>
         <strong>{money(centsToAmount(income - expense - withdrawal))}</strong>
       </section>
+      <section className="finance-tools">
+        <div className="finance-tools-head">
+          <div><p className="eyebrow">Прайс</p><h2>Услуги</h2></div>
+          <button type="button" className="text-button" onClick={() => { setEditingService(null); setServiceOpen(true); }}>+ Услуга</button>
+        </div>
+        <div className="compact-list">
+          {(db.services || []).filter((service) => service.archived !== true).map((service) => (
+            <article key={service.id}>
+              <div><strong>{service.name}</strong><small>{service.duration || 60} мин</small></div>
+              <strong>{money(service.price || 0)}</strong>
+              <button type="button" onClick={() => { setEditingService(service); setServiceOpen(true); }}>Изменить</button>
+            </article>
+          ))}
+          {!(db.services || []).length && <p className="windows-empty">Услуг пока нет</p>}
+        </div>
+      </section>
+      <section className="finance-tools">
+        <div className="finance-tools-head">
+          <div><p className="eyebrow">Контент</p><h2>Описание для видео</h2></div>
+          <button type="button" className="text-button" onClick={() => { setEditingVideo(null); setVideoOpen(true); }}>+ Описание</button>
+        </div>
+        <div className="compact-list video-list">
+          {(db.videoDescriptions || []).filter((video) => video.archived !== true).map((video) => (
+            <article key={video.id}>
+              <div><strong>{video.title}</strong><small>{video.caption}</small></div>
+              <button type="button" onClick={async () => {
+                await copyText([video.caption, video.hashtags].filter(Boolean).join("\n\n"));
+              }}>Копировать</button>
+              <button type="button" onClick={() => { setEditingVideo(video); setVideoOpen(true); }}>Изменить</button>
+            </article>
+          ))}
+          {!(db.videoDescriptions || []).length && <p className="windows-empty">Описание появится здесь</p>}
+        </div>
+      </section>
       <button className="primary-button" type="button" onClick={() => setOpen(true)}>Добавить транзакцию</button>
       {open && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
@@ -863,7 +993,9 @@ function Finance({ db, upsert }) {
             <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" required /></label>
             <label>Категория<input name="category" /></label>
             <label>Комментарий<textarea name="comment" rows="3" /></label>
-            <button className="primary-button sticky-save" type="submit">Сохранить</button>
+            <button className="primary-button sticky-save" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : "Сохранить"}
+            </button>
           </form>
         </div>
       )}
@@ -951,7 +1083,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
             Услуга
             <select name="service" defaultValue={initial.service || ""} onChange={selectService}>
               <option value="">Выберите услугу</option>
-              {services.map((service) => <option key={service.id} value={service.name}>{service.name}</option>)}
+              {services.filter((service) => service.archived !== true).map((service) => <option key={service.id} value={service.name}>{service.name}</option>)}
             </select>
           </label>
           <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(initial.datetime || new Date())} required /></label>
@@ -969,7 +1101,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
               </div>
               <div className="inline-actions">
                 <button type="button" onClick={() => setServiceOpen(false)}>Отмена</button>
-                <button type="submit">Сохранить услугу</button>
+                <button type="submit" disabled={saving}>{saving ? "Сохранение..." : "Сохранить услугу"}</button>
               </div>
             </form>
           </div>

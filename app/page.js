@@ -144,7 +144,7 @@ export default function Home() {
     }
   };
 
-  if (!auth.checked) return <main className="loading-screen">Загрузка</main>;
+  if (!auth.checked) return <main className="loading-screen"><AppLoader /></main>;
   if (!auth.user) {
     return (
       <main className="auth-screen">
@@ -171,7 +171,7 @@ export default function Home() {
       </main>
     );
   }
-  if (!db) return <main className="loading-screen">Синхронизация Google Sheets</main>;
+  if (!db) return <main className="loading-screen"><AppLoader /></main>;
 
   const appointments = (db.clients || []).filter((item) => !["Отменен", "Не пришел"].includes(item.status));
 
@@ -263,7 +263,6 @@ function Today({ db, appointments, openForm, changeStatus }) {
       </div>
       <section className="section-head">
         <div><p className="eyebrow">Расписание</p><h2>На сегодня</h2></div>
-        <button className="text-button" type="button" onClick={() => openForm()}>+ Запись</button>
       </section>
       <div className="card-list">
         {today.map((item) => (
@@ -284,6 +283,15 @@ function Today({ db, appointments, openForm, changeStatus }) {
         {!today.length && <Empty title="Свободный день" text="Новых записей на сегодня нет." />}
       </div>
     </>
+  );
+}
+
+function AppLoader() {
+  return (
+    <div className="app-loader" role="status" aria-label="Загрузка">
+      <span className="brand-mark loader-mark">AD</span>
+      <span className="loader-ring" />
+    </div>
   );
 }
 

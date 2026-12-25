@@ -123,6 +123,54 @@ export default function Home() {
     }
   };
 
+  const saveOrder = async (item) => {
+    setSaving(true);
+    setNotice("");
+    try {
+      await apiPost("/api/db", {
+        collection: "clients",
+        item,
+        expectedRevision: editing?.revision,
+        expectedUpdatedAt: editing?.updatedAt,
+      });
+      const totalCents = amountToCents(item.servicePrice);
+      const paidCents = amountToCents(item.paidAmount);
+      if (!editing?.id && paidCents > 0) {
+        await apiPost("/api/db", {
+          collection: "incomes",
+          item: {
+            id: newId(),
+            clientId: item.id,
+            amount: centsToAmount(paidCents),
+            date: new Date().toISOString(),
+          },
+        });
+      }
+      const debtCents = Math.max(0, totalCents - paidCents);
+      if (!editing?.id && debtCents > 0) {
+        await apiPost("/api/db", {
+          collection: "debts",
+          item: {
+            id: newId(),
+            clientId: item.id,
+            amount: centsToAmount(debtCents),
+            paid: false,
+            date: new Date().toISOString(),
+          },
+        });
+      }
+      await load(true);
+      setFormOpen(false);
+    } catch (error) {
+      setNotice(error.conflict
+        ? "Конфликт: запись уже изменил другой сотрудник."
+        : error.message);
+      await load(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const remove = async (collection, item) => {
     if (!window.confirm("Удалить запись?")) return;
     setSaving(true);
@@ -243,7 +291,8 @@ export default function Home() {
           item={editing}
           saving={saving}
           onClose={() => setFormOpen(false)}
-          onSave={(item) => upsert("clients", item, editing)}
+          onSave={(item) => saveOrder(item)}
+          onAddService={(item) => upsert("services", item, item)}
         />
       )}
     </main>
@@ -403,13 +452,28 @@ function Customers({ db, query, setQuery, openForm }) {
 
 function Stock({ db, upsert }) {
   const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
   const rows = (db.warehouse || []).filter((item) => item.name?.toLowerCase().includes(query.toLowerCase()));
+  const saveItem = (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    upsert({
+      id: newId(),
+      name: String(data.get("name")).trim(),
+      qty: Number(data.get("qty") || 0),
+      minQty: Number(data.get("minQty") || 0),
+    });
+    setOpen(false);
+  };
   return (
     <>
-      <label className="search">
-        <span className="search-icon">⌕</span>
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Расходник" />
-      </label>
+      <div className="stock-toolbar">
+        <label className="search">
+          <span className="search-icon">⌕</span>
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Расходник" />
+        </label>
+        <button className="icon-add" type="button" onClick={() => setOpen(true)} aria-label="Добавить расходник">+</button>
+      </div>
       <div className="card-list">
         {rows.map((item) => (
           <article className="stock-card" key={item.id}>
@@ -423,6 +487,19 @@ function Stock({ db, upsert }) {
         ))}
         {!rows.length && <Empty title="Склад пуст" text="Позиции расходников появятся здесь." />}
       </div>
+      {open && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
+          <form className="sheet" onSubmit={saveItem}>
+            <div className="sheet-head"><h2>Новый расходник</h2><button type="button" onClick={() => setOpen(false)}>Закрыть</button></div>
+            <label>Название<input name="name" required placeholder="Например: Пена APC" /></label>
+            <div className="form-grid">
+              <label>Количество<input name="qty" type="number" inputMode="numeric" min="0" step="1" defaultValue="0" required /></label>
+              <label>Минимум<input name="minQty" type="number" inputMode="numeric" min="0" step="1" defaultValue="2" required /></label>
+            </div>
+            <button className="primary-button sticky-save" type="submit">Добавить расходник</button>
+          </form>
+        </div>
+      )}
     </>
   );
 }
@@ -475,8 +552,11 @@ function Finance({ db, upsert }) {
   );
 }
 
-function OrderForm({ db, item, saving, onClose, onSave }) {
+function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
   const [statusPayment, setStatusPayment] = useState(item?.paymentStatus || "not_paid");
+  const [paidAmount, setPaidAmount] = useState(item?.paidAmount || "");
+  const [serviceOpen, setServiceOpen] = useState(false);
+  const [services, setServices] = useState(db.services || []);
   const initial = item?.presetCustomer ? {
     car: item.presetCustomer?.car || "",
     phone: item.presetCustomer?.phone || "",
@@ -485,6 +565,12 @@ function OrderForm({ db, item, saving, onClose, onSave }) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const now = new Date();
+    const totalCents = amountToCents(data.get("amount"));
+    const explicitPaidCents = statusPayment === "paid"
+      ? totalCents
+      : statusPayment === "partial"
+        ? amountToCents(paidAmount)
+        : 0;
     const value = {
       ...initial,
       id: initial.id || newId(),
@@ -494,6 +580,7 @@ function OrderForm({ db, item, saving, onClose, onSave }) {
       datetime: String(data.get("datetime")),
       servicePrice: centsToAmount(amountToCents(data.get("amount"))),
       paymentStatus: statusPayment,
+      paidAmount: centsToAmount(explicitPaidCents),
       status: String(data.get("status")),
       comment: String(data.get("comment")).trim(),
       customerId: initial.customerId || "",
@@ -502,7 +589,28 @@ function OrderForm({ db, item, saving, onClose, onSave }) {
       createdAt: initial.createdAt || now.toISOString(),
     };
     onSave(value);
-    onClose();
+  };
+  const selectService = (event) => {
+    const service = services.find((row) => row.name === event.target.value);
+    if (!service) return;
+    const amount = event.currentTarget.form.elements.amount;
+    amount.value = String(service.price || "");
+  };
+  const addService = (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const name = String(data.get("name")).trim();
+    const price = centsToAmount(amountToCents(data.get("price")));
+    if (!name) return;
+    const service = {
+      id: newId(),
+      name,
+      price,
+      duration: Number(data.get("duration") || 60),
+    };
+    setServices((current) => [...current, service]);
+    onAddService?.(service);
+    setServiceOpen(false);
   };
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -514,17 +622,42 @@ function OrderForm({ db, item, saving, onClose, onSave }) {
         <div className="form-grid">
           <label>Автомобиль<input name="car" defaultValue={initial.car || ""} placeholder="BMW M5" required /></label>
           <label>Телефон<input name="phone" type="tel" defaultValue={initial.phone || ""} placeholder="+373" /></label>
-          <label>Услуга<select name="service" defaultValue={initial.service || ""}><option value="">Выберите услугу</option>{(db.services || []).map((service) => <option key={service.id} value={service.name}>{service.name}</option>)}</select></label>
+          <label>
+            Услуга
+            <select name="service" defaultValue={initial.service || ""} onChange={selectService}>
+              <option value="">Выберите услугу</option>
+              {services.map((service) => <option key={service.id} value={service.name}>{service.name}</option>)}
+            </select>
+          </label>
           <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(initial.datetime || new Date())} required /></label>
           <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={initial.servicePrice || ""} /></label>
           <label>Статус заказа<select name="status" defaultValue={initial.status || "В ожидании"}><option>В ожидании</option><option>В работе</option><option>Готово</option></select></label>
         </div>
+        <button className="secondary-button" type="button" onClick={() => setServiceOpen(true)}>+ Добавить услугу в прайс</button>
+        {serviceOpen && (
+          <div className="inline-form">
+            <form onSubmit={addService}>
+              <label>Название<input name="name" required placeholder="Полировка кузова" /></label>
+              <div className="form-grid">
+                <label>Цена, MDL<input name="price" type="number" inputMode="decimal" min="0" step="0.01" required /></label>
+                <label>Длительность, мин<input name="duration" type="number" inputMode="numeric" min="1" step="1" defaultValue="60" /></label>
+              </div>
+              <div className="inline-actions">
+                <button type="button" onClick={() => setServiceOpen(false)}>Отмена</button>
+                <button type="submit">Сохранить услугу</button>
+              </div>
+            </form>
+          </div>
+        )}
         <fieldset className="payment-picker">
           <legend>Оплата</legend>
           <button type="button" className={statusPayment === "paid" ? "active" : ""} onClick={() => setStatusPayment("paid")}>Оплачено</button>
           <button type="button" className={statusPayment === "partial" ? "active" : ""} onClick={() => setStatusPayment("partial")}>Частично</button>
-          <button type="button" className={statusPayment === "not_paid" ? "active" : ""} onClick={() => setStatusPayment("not_paid")}>Долг</button>
+          <button type="button" className={statusPayment === "not_paid" ? "active" : ""} onClick={() => setStatusPayment("not_paid")}>Не оплачено</button>
         </fieldset>
+        {statusPayment === "partial" && (
+          <label>Оплачено сейчас<input type="number" inputMode="decimal" min="0" step="0.01" value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} placeholder="Сумма предоплаты" /></label>
+        )}
         <label>Комментарий<textarea name="comment" rows="3" defaultValue={initial.comment || ""} placeholder="Особенности работы" /></label>
         <button className="primary-button sticky-save" type="submit" disabled={saving}>{saving ? "Сохранение" : "Сохранить"}</button>
       </form>

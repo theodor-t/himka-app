@@ -486,6 +486,23 @@ textarea:focus {
   gap: 10px;
 }
 
+.stock-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 54px;
+  gap: 8px;
+}
+
+.icon-add {
+  width: 54px;
+  height: 54px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--accent-bg);
+  color: var(--text);
+  font-size: 25px;
+  line-height: 1;
+}
+
 .stepper {
   display: grid;
   grid-template-columns: 48px 54px 48px;
@@ -741,6 +758,44 @@ textarea:focus {
   z-index: 2;
   min-height: 54px;
   box-shadow: 0 -8px 18px var(--surface);
+}
+
+.secondary-button {
+  min-height: 48px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.inline-form {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.inline-form form {
+  display: grid;
+  gap: 10px;
+}
+
+.inline-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.inline-actions button {
+  min-height: 48px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 @media (max-width: 390px) {

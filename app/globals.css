@@ -799,6 +799,79 @@ textarea:focus {
   color: #86c9a2;
 }
 
+.video-description-list {
+  display: grid;
+  gap: 10px;
+}
+
+.video-description-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.video-description-copy {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.video-description-copy p {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.video-description-copy small {
+  color: var(--accent);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.video-description-copy .video-description-date {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.video-library-count {
+  min-width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.video-description-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.video-description-actions button {
+  min-height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.video-description-actions .secondary-button {
+  color: var(--accent);
+}
+
 .operation-actions {
   display: flex;
   grid-column: 1 / -1;
@@ -932,7 +1005,7 @@ textarea:focus {
   z-index: 20;
   height: 68px;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 2px;
   padding: 6px;
   border: 1px solid var(--border);
@@ -982,6 +1055,11 @@ textarea:focus {
 
 .dock-finance {
   border-radius: 50%;
+}
+
+.dock-videos {
+  border-radius: 3px 8px 3px 8px;
+  transform: rotate(-8deg) scale(0.9);
 }
 
 .modal-backdrop {

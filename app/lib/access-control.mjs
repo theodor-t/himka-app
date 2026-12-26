@@ -8,7 +8,6 @@ export const ROLE_LABELS = {
 };
 
 const ALL_COLLECTIONS = DATABASE_COLLECTIONS;
-const LEGACY_HIDDEN_COLLECTIONS = ["videoDescriptions"];
 const FINANCIAL_COLLECTIONS = [
   "expenses", "incomes", "withdrawals", "debts", "financialGoals",
   "supplierPayments",
@@ -17,12 +16,11 @@ const MANAGEMENT_COLLECTIONS = ["employeeProfiles", "systemEvents"];
 const TECHNICIAN_WRITE_COLLECTIONS = [
   "clients", "customers", "vehicles", "warehouse", "windows", "logs",
   "stockMovements", "services", "orders", "inspections", "waitlistEntries",
-  "notifications", "workPosts",
+  "notifications", "workPosts", "videoDescriptions",
   "notificationPreferences",
 ];
 
 export function roleCanWriteCollection(role, collection) {
-  if (LEGACY_HIDDEN_COLLECTIONS.includes(collection)) return false;
   if (role === "admin") return ALL_COLLECTIONS.includes(collection);
   if (role === "manager") {
     return ALL_COLLECTIONS.includes(collection) &&
@@ -52,7 +50,6 @@ export function readableDatabaseForRole(database, role, username) {
       }
     : database;
   const apiDatabase = { ...scoped };
-  delete apiDatabase.videoDescriptions;
   if (role !== "technician") return apiDatabase;
   return {
     ...apiDatabase,
@@ -120,17 +117,13 @@ export function mergeNotificationUserChanges(current, incoming, username) {
 export function databaseForRoleWrite(current, incoming, role, collections = ALL_COLLECTIONS, username) {
   incoming = mergeNotificationUserChanges(current, incoming, username);
   const visibleCurrent = readableDatabaseForRole(current, role, username);
-  const changed = changedDatabaseCollections(visibleCurrent, incoming, collections)
-    .filter((collection) => !LEGACY_HIDDEN_COLLECTIONS.includes(collection));
+  const changed = changedDatabaseCollections(visibleCurrent, incoming, collections);
   const forbidden = changed.filter(
     (collection) => !roleCanWriteCollection(role, collection),
   );
   if (forbidden.length) return { database: null, forbidden };
 
   const merged = role === "admin" ? { ...current, ...incoming } : { ...current };
-  LEGACY_HIDDEN_COLLECTIONS.forEach((collection) => {
-    merged[collection] = current?.[collection] ?? [];
-  });
   collections.forEach((collection) => {
     if (roleCanWriteCollection(role, collection)) {
       merged[collection] = incoming[collection] ?? current[collection] ?? [];

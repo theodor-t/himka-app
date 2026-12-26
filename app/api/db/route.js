@@ -172,6 +172,19 @@ export async function POST(request) {
           { status: 403 },
         );
       }
+      const operationKeys = new Set();
+      for (const operation of incoming.operations) {
+        const id = String(operation.id || operation.item?.id || "");
+        if (!id) return NextResponse.json({ error: "Record id is required" }, { status: 400 });
+        const key = `${operation.collection}:${id}`;
+        if (operationKeys.has(key)) {
+          return NextResponse.json(
+            { error: "Запись повторяется в одном пакете изменений" },
+            { status: 400 },
+          );
+        }
+        operationKeys.add(key);
+      }
       if (isLocalPreviewRequest(request)) {
         const current = getLocalPreviewDatabase();
         const collections = Object.fromEntries(
@@ -236,7 +249,38 @@ export async function POST(request) {
         cache: "no-store",
         redirect: "follow",
       });
-      return forwardResponse(response);
+      let compatibilityPayload = null;
+      try {
+        compatibilityPayload = await response.clone().json();
+      } catch {
+        compatibilityPayload = null;
+      }
+      const needsPointFallback =
+        String(compatibilityPayload?.error || "").includes("Invalid collection") ||
+        String(compatibilityPayload?.error || "").includes("Unknown database collection") ||
+        String(compatibilityPayload?.error || "").includes("Invalid database");
+      if (!needsPointFallback) return forwardResponse(response);
+
+      for (const operation of incoming.operations) {
+        const pointIncoming = operation.mode === "delete"
+          ? {
+              collection: operation.collection,
+              id: operation.id,
+              mode: "delete",
+              expectedRevision: operation.expectedRevision,
+              expectedUpdatedAt: operation.expectedUpdatedAt,
+            }
+          : operation;
+        const fallbackResponse = await appsScriptPointFallback({
+          scriptUrl,
+          apiKey,
+          incoming: pointIncoming,
+          role,
+          username,
+        });
+        if (fallbackResponse.status >= 400) return fallbackResponse;
+      }
+      return NextResponse.json({ ok: true, compatibleFallback: true });
     }
 
     if (incoming.collection && incoming.item) {

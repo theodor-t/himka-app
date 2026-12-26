@@ -871,7 +871,7 @@ function Finance({ db, upsert, remove, saving }) {
   const expense = expenses.reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const withdrawal = withdrawals.reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const debt = (db.debts || [])
-    .filter((item) => !item.paid && item.voided !== true && periodFilter(item))
+    .filter((item) => !item.paid && item.voided !== true)
     .reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const periodKeys = [...new Set([
     ...[...incomeRows, ...expenseRows, ...withdrawalRows].map((item) => {

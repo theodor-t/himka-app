@@ -1,5 +1,19 @@
 # Google Apps Script database
 
+## User activity journal
+
+Every successful add, edit, or delete made through the CRM is recorded in the
+append-only `logs` collection in the same database write. Entries use
+the username and role from the verified CRM session and include the time,
+record, action, and changed field names; they do not copy field values such as
+phone numbers or payment amounts. Administrators, managers, and read-only users
+can view the journal from **Ещё → Журнал**. Technicians cannot view or edit it.
+
+Existing journal entries are preserved and shown with new events. New audit
+events start after this version is deployed; earlier changes cannot be
+reconstructed. After changing `Code.gs`, update the deployed Apps Script web app
+version so writes are recorded atomically.
+
 ## Expired appointment windows
 
 The API removes expired free windows during database reads and writes. To also

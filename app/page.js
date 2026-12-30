@@ -12,7 +12,7 @@ import {
   getOrderPrice,
 } from "./lib/finance-report.mjs";
 import { buildFinanceResetOperations } from "./lib/finance-reset.mjs";
-import { roleCanWriteCollection } from "./lib/access-control.mjs";
+import { ROLE_LABELS, roleCanWriteCollection } from "./lib/access-control.mjs";
 import {
   buildWinbackRecipients,
   normalizePhoneForMessaging,
@@ -32,6 +32,7 @@ const MORE_TABS = [
   ["reminders", "Напоминания"],
   ["stock", "Склад"],
   ["videos", "Видео"],
+  ["logs", "Журнал"],
 ];
 const TABS = [...PRIMARY_TABS, ...MORE_TABS];
 const ORDER_TABS = [
@@ -508,7 +509,10 @@ export default function Home() {
     };
   });
   const appointments = allOrders.filter((item) => !["Отменен", "Не пришел"].includes(item.status));
-  const moreActive = MORE_TABS.some(([id]) => id === tab);
+  const visibleMoreTabs = auth.role === "technician"
+    ? MORE_TABS.filter(([id]) => id !== "logs")
+    : MORE_TABS;
+  const moreActive = visibleMoreTabs.some(([id]) => id === tab);
 
   return (
     <main className="app-shell">
@@ -631,6 +635,12 @@ export default function Home() {
             openOrder={(item) => { setEditing(item); setFormOpen(true); }}
           />
         )}
+        {tab === "logs" && auth.role !== "technician" && (
+          <AuditLog
+            items={db.logs || []}
+            employeeProfiles={db.employeeProfiles || []}
+          />
+        )}
         {tab === "videos" && (
           <VideoDescriptions
             items={db.videoDescriptions || []}
@@ -650,7 +660,7 @@ export default function Home() {
         />
       )}
 
-      {tab !== "finance" && tab !== "stock" && tab !== "videos" && tab !== "reminders" && (
+      {tab !== "finance" && tab !== "stock" && tab !== "videos" && tab !== "reminders" && tab !== "logs" && (
         <button className="floating-add" type="button" onClick={() => { setEditing(null); setFormOpen(true); }} aria-label="Новая запись">
           <span>+</span>
           Запись
@@ -689,7 +699,7 @@ export default function Home() {
           </button>
           {moreOpen && (
             <div className="more-menu" id="more-menu-list" aria-label="Дополнительные разделы">
-              {MORE_TABS.map(([id, label]) => (
+              {visibleMoreTabs.map(([id, label]) => (
                 <button
                   key={id}
                   type="button"
@@ -958,6 +968,13 @@ function NavIcon({ id }) {
       <>
         <rect x="3" y="5" width="18" height="14" rx="3" />
         <path d="m10 9 5 3-5 3z" />
+      </>
+    ),
+    logs: (
+      <>
+        <path d="M4 6h16M4 12h16M4 18h10" />
+        <circle cx="18" cy="18" r="3" />
+        <path d="M18 16.5v1.7l1.1.7" />
       </>
     ),
     more: (
@@ -2026,6 +2043,126 @@ function Stock({ db, upsert, remove, saving }) {
   );
 }
 
+const AUDIT_ACTION_LABELS = {
+  created: { label: "Добавлено", className: "created" },
+  updated: { label: "Изменено", className: "updated" },
+  deleted: { label: "Удалено", className: "deleted" },
+};
+
+function AuditLog({ items, employeeProfiles }) {
+  const [query, setQuery] = useState("");
+  const profilesByUsername = new Map(recordList(employeeProfiles).map((profile) => [
+    String(profile.username || profile.id || ""),
+    profile,
+  ]));
+  const events = recordList(items)
+    .map((item) => item.type === "audit"
+      ? item
+      : {
+          ...item,
+          type: "legacy",
+          actor: item.user || "Система",
+          createdAt: item.createdAt || item.datetime || "",
+          recordLabel: item.action || "Историческая запись",
+        })
+    .sort((first, second) =>
+      (parseDate(second.createdAt)?.getTime() || 0) -
+      (parseDate(first.createdAt)?.getTime() || 0),
+    );
+  const normalizedQuery = query.trim().toLowerCase();
+  const visible = events.filter((event) => {
+    if (!normalizedQuery) return true;
+    const actorName = profilesByUsername.get(String(event.actor))?.name || event.actor || "";
+    const fields = Array.isArray(event.changedFields) ? event.changedFields.join(" ") : "";
+    return [
+      actorName,
+      event.actor,
+      event.collectionLabel,
+      event.recordLabel,
+      event.action,
+      fields,
+    ].join(" ").toLowerCase().includes(normalizedQuery);
+  });
+
+  return (
+    <>
+      <div className="audit-toolbar">
+        <label className="search">
+          <span className="search-icon">⌕</span>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Найти действие, запись или пользователя"
+          />
+        </label>
+        <small>Найдено: {visible.length}</small>
+      </div>
+      <div className="audit-list">
+        {visible.map((event) => {
+          const action = AUDIT_ACTION_LABELS[event.actionType] || {
+            label: event.type === "audit" ? "Действие" : "Старый лог",
+            className: "",
+          };
+          const actor = profilesByUsername.get(String(event.actor));
+          const actorName = actor?.name || event.actor || "Пользователь неизвестен";
+          const actorRole = ROLE_LABELS[event.actorRole] || event.actorRole;
+          const timestamp = parseDate(event.createdAt);
+          const changedFields = Array.isArray(event.changedFields)
+            ? event.changedFields.filter((field) => typeof field === "string")
+            : [];
+          return (
+            <article className="audit-card" key={event.id}>
+              <div className="audit-card-heading">
+                <div className="audit-card-title">
+                  <span className={`audit-action ${action.className}`}>
+                    {action.label}
+                  </span>
+                  <strong>{event.collectionLabel || event.collection || "История"}</strong>
+                  <small>{event.recordLabel || `ID ${event.recordId || "—"}`}</small>
+                </div>
+                <time dateTime={event.createdAt || undefined}>
+                  {timestamp
+                    ? timestamp.toLocaleString("ru-RU", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "Время не указано"}
+                </time>
+              </div>
+              <small className="audit-actor">
+                {actorName}
+                {actorRole
+                  ? ` · ${actorRole}`
+                  : event.type === "audit" ? " · Роль не указана" : ""}
+              </small>
+              <small className="audit-fields">
+                {event.type !== "audit"
+                  ? "Сохранённая запись старого журнала"
+                  : changedFields.length
+                  ? `Изменённые поля: ${changedFields.join(", ")}`
+                  : event.actionType === "deleted"
+                    ? "Запись удалена"
+                    : "Добавлена запись"}
+              </small>
+            </article>
+          );
+        })}
+        {!visible.length && (
+          <Empty
+            title={events.length ? "Ничего не найдено" : "Журнал пока пуст"}
+            text={events.length
+              ? "Попробуйте изменить поисковый запрос."
+              : "Добавления, изменения и удаления появятся здесь."}
+          />
+        )}
+      </div>
+    </>
+  );
+}
+
 function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -2220,28 +2357,31 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
       </section>
       <section className="finance-section">
         <div className="finance-section-heading">
-          <h2>Прибыль</h2>
+          <h2>Прибыль с заказов</h2>
           <small>Снятия владельца не считаются расходом.</small>
         </div>
         <div className="finance-profit-grid">
           <section className="profit-card">
-            <span>Прибыль с авто</span>
+            <span>Прибыль с завершённых заказов</span>
             <strong>
               {completedOrders.length === 0
                 ? money(0)
-                : calculatedOrders.length === 0
-                  ? "Не рассчитана"
+                : uncalculatedOrders > 0
+                  ? calculatedOrders.length > 0 ? "Частично" : "Не рассчитана"
                   : money(centsToAmount(machineProfitCents))}
             </strong>
+            <small>Цена услуги минус закупочная стоимость расходников, внесённых в заказ.</small>
             <small>
-              Цена заказа минус расходники. Рассчитано {calculatedOrders.length} из {completedOrders.length} выполненных авто.
+              Учтено {calculatedOrders.length} из {completedOrders.length} заказов за период.
+              Это записи заказов, а не количество разных машин.
               {calculatedOrders.length > 0 && uncalculatedOrders > 0
-                ? ` Сумма ${money(centsToAmount(machineProfitCents))} — только по рассчитанным авто, общий итог неполный.`
+                ? ` Частичная сумма: ${money(centsToAmount(machineProfitCents))}.`
                 : ""}
             </small>
             {uncalculatedOrders > 0 && (
               <small className="finance-warning">
-                По {uncalculatedOrders} авто проверь цену и списание расходников в заказах.
+                Ещё {uncalculatedOrders} заказов не учтены: проверь цену услуги и отметь расходники.
+                Если расходников не было, сохрани заказ с пустым списком.
               </small>
             )}
           </section>
@@ -2251,11 +2391,12 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
               {netProfitCents === null ? "Не рассчитана" : money(centsToAmount(netProfitCents))}
             </strong>
             <small>
-              Прибыль с авто минус общие расходы {selectedPeriodLabel}. Расходники, уже учтённые в заказах, повторно не вычитай.
+              Прибыль с заказов минус общие расходы {selectedPeriodLabel}. Снятия владельца прибыль не уменьшают.
             </small>
             {uncalculatedOrders > 0 && (
               <small className="finance-warning">
-                Итог появится, когда будут рассчитаны все {completedOrders.length} выполненных авто.
+                Итог пока не показан: {uncalculatedOrders} из {completedOrders.length} заказов требуют данных.
+                Поэтому расходы не вычитаются из нулевой суммы и не отображаются как ложный убыток.
               </small>
             )}
           </section>
@@ -2275,7 +2416,7 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
       )}
       <section className="machine-profit-list">
         <div className="finance-list-head">
-          <h2>Выполненные машины</h2>
+          <h2>Завершённые заказы</h2>
           <small>{completedOrders.length} за выбранный период</small>
         </div>
         {completedOrders.map((order) => {
@@ -2286,13 +2427,13 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
                 <strong>{order.car || "Автомобиль"}</strong>
                 <small>{order.service || "Услуга не указана"} · {dateTimeText(order.datetime)}</small>
                 <small>
-                  {!order.priceKnown
-                    ? "Цена заказа не указана"
-                    : materialCost.known
-                      ? `Расходники: ${money(centsToAmount(materialCost.costCents))}`
-                      : order.stockUsageTracked
-                        ? "Нужно указать закупочную цену расходников"
-                        : "Списание расходников не подтверждено"}
+                  {!order.priceKnown ? "Нужно указать цену услуги" : ""}
+                  {!order.priceKnown && !materialCost.known ? " · " : ""}
+                  {materialCost.known
+                    ? `Расходники: ${money(centsToAmount(materialCost.costCents))}`
+                    : order.stockUsageTracked
+                      ? "Нужно указать закупочную цену расходников"
+                      : "Нужно подтвердить расходники (пустой список — значит, их не было)"}
                 </small>
               </div>
               <div className="machine-profit-values">

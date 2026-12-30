@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getUserRole, SESSION_COOKIE, verifySessionToken } from "../../lib/auth";
@@ -12,6 +13,11 @@ import {
 } from "../../lib/local-preview.mjs";
 import { normalizeDatabase } from "../../lib/database.mjs";
 import { roleCanWriteCollection } from "../../lib/access-control.mjs";
+import {
+  appendAuditEvents,
+  createAuditEvent,
+  createAuditEventsForSnapshot,
+} from "../../lib/audit-log.mjs";
 
 const getConfig = () => {
   const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
@@ -38,6 +44,21 @@ const forwardResponse = async (response) => {
   return NextResponse.json(payload, { status });
 };
 
+function auditEventForOperation(operation, before, after, username, role) {
+  if (operation.mode === "delete" && !before) return null;
+  return createAuditEvent({
+    id: `audit:${randomUUID()}`,
+    actor: username,
+    actorRole: role,
+    collection: operation.collection,
+    recordId: operation.id || operation.item?.id,
+    mode: operation.mode || "upsert",
+    before,
+    after,
+    createdAt: new Date().toISOString(),
+  });
+}
+
 async function appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, username }) {
   const readUrl = new URL(scriptUrl);
   readUrl.searchParams.set("key", apiKey);
@@ -59,6 +80,7 @@ async function appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, user
   const rows = Array.isArray(current[collection]) ? current[collection].slice() : [];
   const index = rows.findIndex((item) => String(item.id) === id);
   const existing = index >= 0 ? rows[index] : null;
+  let updatedItem = null;
 
   if (incoming.expectedRevision != null && existing) {
     if (Number(existing.revision || 0) !== Number(incoming.expectedRevision)) {
@@ -77,17 +99,20 @@ async function appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, user
   }
 
   if (incoming.mode === "delete") {
+    if (!existing) {
+      return NextResponse.json({ ok: true, deleted: false, id });
+    }
     if (index >= 0) rows.splice(index, 1);
   } else {
     const now = new Date().toISOString();
-    const item = {
+    updatedItem = {
       ...incoming.item,
       id,
       revision: Number(existing?.revision || 0) + 1,
       updatedAt: now,
     };
-    if (index >= 0) rows[index] = item;
-    else rows.unshift(item);
+    if (index >= 0) rows[index] = updatedItem;
+    else rows.unshift(updatedItem);
   }
   const merged = { ...current, [collection]: rows };
   const update = databaseForRoleWrite(current, merged, role, undefined, username);
@@ -96,13 +121,24 @@ async function appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, user
       error: `Недостаточно прав для изменения данных: ${update.forbidden.join(", ")}`,
     }, { status: 403 });
   }
+  const auditEvent = auditEventForOperation(
+    incoming,
+    existing,
+    updatedItem,
+    username,
+    role,
+  );
+  const auditedDatabase = appendAuditEvents(
+    update.database,
+    auditEvent ? [auditEvent] : [],
+  );
 
   const writeUrl = new URL(scriptUrl);
   writeUrl.searchParams.set("key", apiKey);
   const writeResponse = await fetch(writeUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(update.database),
+    body: JSON.stringify(auditedDatabase),
     cache: "no-store",
     redirect: "follow",
   });
@@ -187,6 +223,7 @@ export async function POST(request) {
       }
       if (isLocalPreviewRequest(request)) {
         const current = getLocalPreviewDatabase();
+        const auditEvents = [];
         const collections = Object.fromEntries(
           [...new Set(incoming.operations.map((operation) => operation.collection))]
             .map((collection) => [collection, [...(current[collection] || [])]]),
@@ -219,7 +256,16 @@ export async function POST(request) {
             }, { status: 409 });
           }
           if (operation.mode === "delete") {
-            if (index >= 0) rows.splice(index, 1);
+            if (index >= 0) {
+              rows.splice(index, 1);
+              auditEvents.push(auditEventForOperation(
+                operation,
+                existing,
+                null,
+                username,
+                role,
+              ));
+            }
             continue;
           }
           if (!operation.item || typeof operation.item !== "object" || Array.isArray(operation.item)) {
@@ -233,8 +279,18 @@ export async function POST(request) {
           };
           if (index >= 0) rows[index] = item;
           else rows.unshift(item);
+          auditEvents.push(auditEventForOperation(
+            operation,
+            existing,
+            item,
+            username,
+            role,
+          ));
         }
-        const database = setLocalPreviewDatabase({ ...current, ...collections });
+        const database = setLocalPreviewDatabase(appendAuditEvents(
+          { ...current, ...collections },
+          auditEvents,
+        ));
         return NextResponse.json(readableDatabaseForRole(database, role, username));
       }
 
@@ -245,7 +301,11 @@ export async function POST(request) {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(incoming),
+        body: JSON.stringify({
+          ...incoming,
+          auditActor: username,
+          auditRole: role,
+        }),
         cache: "no-store",
         redirect: "follow",
       });
@@ -326,10 +386,17 @@ export async function POST(request) {
         };
         if (index >= 0) rows[index] = item;
         else rows.unshift(item);
-        const database = setLocalPreviewDatabase({
+        const auditEvent = auditEventForOperation(
+          incoming,
+          existing,
+          item,
+          username,
+          role,
+        );
+        const database = setLocalPreviewDatabase(appendAuditEvents({
           ...current,
           [incoming.collection]: rows,
-        });
+        }, auditEvent ? [auditEvent] : []));
         return NextResponse.json({
           ok: true,
           item,
@@ -343,7 +410,11 @@ export async function POST(request) {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(incoming),
+        body: JSON.stringify({
+          ...incoming,
+          auditActor: username,
+          auditRole: role,
+        }),
         cache: "no-store",
         redirect: "follow",
       });
@@ -364,6 +435,8 @@ export async function POST(request) {
     if (isLocalPreviewRequest(request)) {
       incoming = normalizeDatabase(incoming);
       const current = getLocalPreviewDatabase();
+      incoming.logs = current.logs || [];
+      incoming.systemEvents = current.systemEvents || [];
       const update = databaseForRoleWrite(current, incoming, role, undefined, username);
       if (update.forbidden.length) {
         return NextResponse.json(
@@ -371,7 +444,17 @@ export async function POST(request) {
           { status: 403 },
         );
       }
-      const database = setLocalPreviewDatabase(update.database);
+      const auditEvents = createAuditEventsForSnapshot({
+        current,
+        next: update.database,
+        actor: username,
+        actorRole: role,
+        createId: () => `audit:${randomUUID()}`,
+        createdAt: new Date().toISOString(),
+      });
+      const database = setLocalPreviewDatabase(
+        appendAuditEvents(update.database, auditEvents),
+      );
       return NextResponse.json(readableDatabaseForRole(database, role, username), {
         headers: {
           "Cache-Control": "no-store",
@@ -396,6 +479,9 @@ export async function POST(request) {
     const currentStatus = current.status >= 400 || current.error ? current.status || 502 : 200;
     if (currentStatus >= 400) return NextResponse.json(current, { status: currentStatus });
 
+    incoming = normalizeDatabase(incoming);
+    incoming.logs = current.logs || [];
+    incoming.systemEvents = current.systemEvents || [];
     const update = databaseForRoleWrite(current, incoming, role, undefined, username);
     if (update.forbidden.length) {
       return NextResponse.json(
@@ -403,10 +489,18 @@ export async function POST(request) {
         { status: 403 },
       );
     }
+    const auditEvents = createAuditEventsForSnapshot({
+      current,
+      next: update.database,
+      actor: username,
+      actorRole: role,
+      createId: () => `audit:${randomUUID()}`,
+      createdAt: new Date().toISOString(),
+    });
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(update.database),
+      body: JSON.stringify(appendAuditEvents(update.database, auditEvents)),
       redirect: "follow",
     });
     return forwardResponse(response);
@@ -466,7 +560,17 @@ export async function DELETE(request) {
         }, { status: 409 });
       }
       const rows = sourceRows.filter((item) => String(item.id) !== String(incoming.id));
-      const database = setLocalPreviewDatabase({ ...current, [incoming.collection]: rows });
+      const auditEvent = auditEventForOperation(
+        { ...incoming, mode: "delete" },
+        existing,
+        null,
+        username,
+        role,
+      );
+      const database = setLocalPreviewDatabase(appendAuditEvents({
+        ...current,
+        [incoming.collection]: rows,
+      }, auditEvent ? [auditEvent] : []));
       return NextResponse.json(readableDatabaseForRole(database, role, username));
     }
     const { scriptUrl, apiKey } = getConfig();
@@ -481,6 +585,8 @@ export async function DELETE(request) {
         id: incoming.id,
         expectedUpdatedAt: incoming.expectedUpdatedAt,
         mode: "delete",
+        auditActor: username,
+        auditRole: role,
       }),
       cache: "no-store",
       redirect: "follow",

@@ -14,13 +14,14 @@ const FINANCIAL_COLLECTIONS = [
 ];
 const MANAGEMENT_COLLECTIONS = ["employeeProfiles", "systemEvents"];
 const TECHNICIAN_WRITE_COLLECTIONS = [
-  "clients", "customers", "vehicles", "warehouse", "windows", "logs",
+  "clients", "customers", "vehicles", "warehouse", "windows",
   "stockMovements", "services", "orders", "inspections", "waitlistEntries",
   "notifications", "workPosts", "videoDescriptions",
   "notificationPreferences",
 ];
 
 export function roleCanWriteCollection(role, collection) {
+  if (collection === "logs" || collection === "systemEvents") return false;
   if (role === "admin") return ALL_COLLECTIONS.includes(collection);
   if (role === "manager") {
     return ALL_COLLECTIONS.includes(collection) &&
@@ -54,6 +55,7 @@ export function readableDatabaseForRole(database, role, username) {
   return {
     ...apiDatabase,
     ...Object.fromEntries(FINANCIAL_COLLECTIONS.map((collection) => [collection, []])),
+    logs: [],
     employeeProfiles: [],
     systemEvents: [],
     advisorRecommendations: [],

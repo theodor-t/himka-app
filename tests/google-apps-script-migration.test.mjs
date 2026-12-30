@@ -12,6 +12,7 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
   const cells = new Map([["1,1", initialCell]]);
   const properties = { AUTOSPA_DB: legacyValue };
   const logs = [];
+  let uuidSequence = 0;
   function getCoordinates(row, column, rowCount = 1, columnCount = 1) {
     if (typeof row === "string") {
       const match = row.match(/^([A-Z]+)(\d+)$/);
@@ -84,7 +85,7 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
     },
     Utilities: {
       formatDate: (date) => date.toISOString(),
-      getUuid: () => "test-id",
+      getUuid: () => `test-id-${++uuidSequence}`,
     },
     Session: { getScriptTimeZone: () => "UTC" },
     Logger: { log: (message) => logs.push(message) },
@@ -106,6 +107,8 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
     write: (database) => context.writeDatabase(database),
     patchCollections: (request) =>
       JSON.parse(context.patchDatabaseCollections(JSON.stringify(request)).content),
+    patchCollection: (request) =>
+      JSON.parse(context.patchDatabaseCollection(JSON.stringify(request)).content),
     getCell: () => cells.get("1,1") || "",
     getCellAt: (row, column) => cells.get(`${row},${column}`) || "",
     getLegacyValue: () => properties.AUTOSPA_DB,
@@ -172,6 +175,115 @@ test("legacy migration refuses to overwrite an existing Database sheet", () => {
 
   assert.throws(migration.migrate, /refusing to overwrite it/);
   assert.equal(migration.getCell(), existing);
+});
+
+test("single-record writes append immutable audit events with the authenticated actor", () => {
+  const migration = createMigrationContext({
+    legacyValue: "{}",
+    initialCell: JSON.stringify({ schemaVersion: 6, services: [] }),
+  });
+
+  const created = migration.patchCollection({
+    auditActor: "TUDOR",
+    auditRole: "admin",
+    collection: "services",
+    id: "service-1",
+    item: { id: "service-1", name: "Полировка", price: 400 },
+  });
+  assert.equal(created.status, 200);
+
+  const updated = migration.patchCollection({
+    auditActor: "DAN",
+    auditRole: "manager",
+    collection: "services",
+    id: "service-1",
+    expectedRevision: 1,
+    item: { id: "service-1", name: "Полировка", price: 450 },
+  });
+  assert.equal(updated.status, 200);
+
+  const deleted = migration.patchCollection({
+    auditActor: "TUDOR",
+    auditRole: "admin",
+    collection: "services",
+    id: "service-1",
+    expectedRevision: 2,
+    mode: "delete",
+  });
+  assert.equal(deleted.deleted, true);
+
+  const events = migration.read().logs;
+  assert.deepEqual(Array.from(events, (event) => event.actionType), ["deleted", "updated", "created"]);
+  assert.deepEqual(Array.from(events, (event) => event.actor), ["TUDOR", "DAN", "TUDOR"]);
+  assert.deepEqual(Array.from(events[1].changedFields), ["цена"]);
+  assert.equal(JSON.stringify(events).includes("450"), false);
+  assert.equal(events[2].recordLabel, "Полировка");
+});
+
+test("batch writes log every changed record and reject direct audit-log edits", () => {
+  const migration = createMigrationContext({
+    legacyValue: "{}",
+    initialCell: JSON.stringify({
+      schemaVersion: 6,
+      clients: [{ id: "order-1", car: "BMW X5", servicePrice: 100 }],
+      expenses: [],
+      systemEvents: [],
+    }),
+  });
+
+  const response = migration.patchCollections({
+    auditActor: "TUDOR",
+    auditRole: "admin",
+    operations: [
+      {
+        collection: "clients",
+        id: "order-1",
+        item: { id: "order-1", car: "BMW X5", servicePrice: 150 },
+      },
+      {
+        collection: "expenses",
+        id: "expense-1",
+        item: { id: "expense-1", category: "Материалы", amount: 50 },
+      },
+    ],
+  });
+  assert.equal(response.status, 200);
+  assert.equal(migration.read().logs.length, 2);
+  assert.ok(migration.read().logs.every((event) => event.actor === "TUDOR"));
+
+  const forbidden = migration.patchCollections({
+    auditActor: "TUDOR",
+    auditRole: "admin",
+    operations: [{
+      collection: "systemEvents",
+      id: "forged-event",
+      item: { id: "forged-event", type: "audit" },
+    }],
+  });
+  assert.equal(forbidden.status, 403);
+  assert.equal(migration.read().logs.length, 2);
+
+  const forbiddenLogs = migration.patchCollections({
+    auditActor: "TUDOR",
+    auditRole: "admin",
+    operations: [{
+      collection: "logs",
+      id: "forged-log",
+      item: { id: "forged-log", type: "audit" },
+    }],
+  });
+  assert.equal(forbiddenLogs.status, 403);
+  assert.equal(migration.read().logs.length, 2);
+
+  const forbiddenSingleLog = migration.patchCollection({
+    auditActor: "TUDOR",
+    auditRole: "admin",
+    collection: "logs",
+    id: "forged-single-log",
+    item: { id: "forged-single-log", type: "audit" },
+  });
+  assert.equal(forbiddenSingleLog.status, 403);
+  assert.equal(migration.read().logs.length, 2);
 });
 
 test("database snapshots larger than a sheet cell are stored in chunks and remain readable", () => {

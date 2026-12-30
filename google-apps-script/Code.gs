@@ -110,6 +110,17 @@ function doPost(e) {
       const current = removeExpiredWindowsFromDatabase(readDatabase(), now);
       if (current.expired.length) writeDatabase(current.database);
       const incoming = removeExpiredWindowsFromDatabase(data, now);
+      const currentSystemEvents = Array.isArray(current.database.systemEvents)
+        ? current.database.systemEvents
+        : [];
+      const currentSystemEventIds = new Set(currentSystemEvents.map(function (event) {
+        return String(event.id);
+      }));
+      incoming.database.systemEvents = (incoming.database.systemEvents || [])
+        .filter(function (event) {
+          return !currentSystemEventIds.has(String(event.id));
+        })
+        .concat(currentSystemEvents);
       const incomingLogIds = new Set(incoming.database.logs.map(function (log) {
         return String(log.id);
       }));
@@ -119,8 +130,12 @@ function doPost(e) {
       const existingSmartNotificationLogs = current.database.logs.filter(function (log) {
         return String(log.id).indexOf("system-smart-notification:") === 0;
       });
+      const existingAuditLogs = current.database.logs.filter(function (log) {
+        return log.type === "audit";
+      });
       incoming.database.logs = existingExpirationLogs
         .concat(existingSmartNotificationLogs)
+        .concat(existingAuditLogs)
         .filter(function (log, index, logs) {
           return !incomingLogIds.has(String(log.id)) &&
             logs.findIndex(function (candidate) {
@@ -889,6 +904,135 @@ function installSmartNotificationTrigger() {
   }
 }
 
+const AUDIT_EXCLUDED_FIELDS = ["id", "revision", "createdAt", "updatedAt"];
+const AUDIT_COLLECTION_LABELS = {
+  clients: "Заказы",
+  customers: "Клиенты",
+  vehicles: "Автомобили",
+  expenses: "Расходы",
+  incomes: "Поступления",
+  withdrawals: "Снятия владельца",
+  debts: "Долги",
+  warehouse: "Склад",
+  windows: "Свободные окна",
+  services: "Услуги",
+  videoDescriptions: "Видео",
+  messageTemplates: "Шаблоны сообщений",
+  stockMovements: "Движения склада",
+  notifications: "Уведомления",
+  notificationPreferences: "Настройки уведомлений",
+  workPosts: "Рабочие записи",
+  employeeProfiles: "Сотрудники",
+  suppliers: "Поставщики",
+  supplierPayments: "Оплаты поставщикам",
+  inspections: "Осмотры",
+  waitlistEntries: "Лист ожидания",
+  servicePackages: "Пакеты услуг",
+  loyaltyTransactions: "Бонусные операции",
+  reminders: "Напоминания",
+  financialGoals: "Финансовые цели",
+  financeSettings: "Настройки финансов",
+  advisorRecommendations: "Рекомендации",
+};
+const AUDIT_FIELD_LABELS = {
+  car: "автомобиль",
+  customerName: "имя клиента",
+  customerId: "клиент",
+  vehicleId: "автомобиль",
+  service: "услуга",
+  servicePrice: "цена услуги",
+  price: "цена",
+  paidAmount: "оплачено",
+  paymentStatus: "статус оплаты",
+  status: "статус",
+  datetime: "дата и время",
+  date: "дата",
+  amount: "сумма",
+  category: "категория",
+  comment: "комментарий",
+  name: "название или имя",
+  phone: "телефон",
+  qty: "количество",
+  minQty: "минимальный остаток",
+  unitCost: "закупочная цена",
+  stockUsage: "списание расходников",
+  stockUsageTracked: "учёт расходников",
+  makeModel: "модель автомобиля",
+  plate: "номер автомобиля",
+  readBy: "прочтение",
+  archivedBy: "архивация",
+  dismissedBy: "отклонение",
+};
+
+function createUserAuditEvent(request, collection, mode, id, before, after, now) {
+  const actionType = mode === "delete" ? "deleted" : before ? "updated" : "created";
+  const source = actionType === "deleted" ? before : after;
+  const fields = actionType === "created"
+    ? Object.keys(after || {}).filter(function (field) {
+        return AUDIT_EXCLUDED_FIELDS.indexOf(field) < 0;
+      })
+    : actionType === "updated"
+      ? Array.from(new Set(Object.keys(before || {}).concat(Object.keys(after || {}))))
+          .filter(function (field) {
+            return AUDIT_EXCLUDED_FIELDS.indexOf(field) < 0 &&
+              JSON.stringify(before?.[field]) !== JSON.stringify(after?.[field]);
+          })
+      : [];
+  const labels = fields.map(function (field) {
+    if (Object.prototype.hasOwnProperty.call(AUDIT_FIELD_LABELS, field)) {
+      return AUDIT_FIELD_LABELS[field];
+    }
+    return field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^\w/, function (letter) {
+      return letter.toLowerCase();
+    });
+  }).filter(function (field, index, all) {
+    return all.indexOf(field) === index;
+  }).sort();
+  const collectionLabel = AUDIT_COLLECTION_LABELS[collection] || collection;
+  const labelParts = [
+    source?.car,
+    source?.customerName,
+    source?.name,
+    source?.makeModel,
+    source?.service,
+    source?.category,
+    source?.title,
+  ].map(function (value) {
+    return typeof value === "string" ? value.trim() : "";
+  }).filter(Boolean).slice(0, 2);
+  const recordLabel = labelParts.join(" · ") || "Запись " + String(id);
+  const actionVerb = actionType === "created"
+    ? "Добавил запись"
+    : actionType === "updated"
+      ? "Изменил запись"
+      : "Удалил запись";
+  const createdAt = now.toISOString();
+
+  return {
+    id: "audit:" + Utilities.getUuid(),
+    type: "audit",
+    createdAt: createdAt,
+    datetime: createdAt,
+    actor: String(request?.auditActor || "").trim() || "Неизвестный пользователь",
+    user: String(request?.auditActor || "").trim() || "Неизвестный пользователь",
+    actorRole: String(request?.auditRole || ""),
+    actionType: actionType,
+    action: actionVerb + " в разделе «" + collectionLabel + "»: " + recordLabel,
+    collection: collection,
+    collectionLabel: collectionLabel,
+    recordId: String(id),
+    recordLabel: recordLabel,
+    changedFields: labels,
+  };
+}
+
+function prependUserAuditLogs(database, events) {
+  if (!events.length) return;
+  database.logs = events.concat(Array.isArray(database.logs)
+    ? database.logs
+    : []);
+}
+
 function removeExpiredWindowsFromDatabase(database, now) {
   const expired = [];
   const active = [];
@@ -1007,6 +1151,9 @@ function migrateLegacyAutospaDb() {
 function patchDatabaseCollection(contents) {
   const request = JSON.parse(contents);
   const collection = String(request?.collection || "");
+  if (collection === "logs" || collection === "systemEvents") {
+    return jsonResponse({ error: "Журнал действий нельзя изменять вручную" }, 403);
+  }
   const allowedCollections = REQUIRED_COLLECTIONS.concat(EXTENDED_COLLECTIONS);
   if (!allowedCollections.some(function (name) { return name === collection; })) {
     return jsonResponse({ error: "Unknown database collection" }, 400);
@@ -1057,6 +1204,9 @@ function patchDatabaseCollection(contents) {
       if (index < 0) return jsonResponse({ ok: true, deleted: false, id: id }, 200);
       rows.splice(index, 1);
       database[collection] = rows;
+      prependUserAuditLogs(database, [
+        createUserAuditEvent(request, collection, mode, id, existing, null, new Date()),
+      ]);
       writeDatabase(database);
       return jsonResponse({ ok: true, deleted: true, id: id }, 200);
     }
@@ -1074,6 +1224,9 @@ function patchDatabaseCollection(contents) {
     if (index >= 0) rows[index] = item;
     else rows.unshift(item);
     database[collection] = rows;
+    prependUserAuditLogs(database, [
+      createUserAuditEvent(request, collection, mode, id, existing, item, new Date()),
+    ]);
     writeDatabase(database);
     return jsonResponse({ ok: true, item: item }, 200);
   } catch (error) {
@@ -1092,6 +1245,9 @@ function patchDatabaseCollections(contents) {
   }
   const operationKeys = new Set();
   for (const operation of operations) {
+    if (operation?.collection === "logs" || operation?.collection === "systemEvents") {
+      return jsonResponse({ error: "Журнал действий нельзя изменять вручную" }, 403);
+    }
     if (!allowedCollections.some(function (name) { return name === operation?.collection; })) {
       return jsonResponse({ error: "Unknown database collection" }, 400);
     }
@@ -1139,10 +1295,22 @@ function patchDatabaseCollections(contents) {
     }
 
     const now = new Date().toISOString();
+    const auditEvents = [];
     for (const change of changes) {
       const operation = change.operation;
       if (operation.mode === "delete") {
-        if (change.index >= 0) change.rows.splice(change.index, 1);
+        if (change.index >= 0) {
+          change.rows.splice(change.index, 1);
+          auditEvents.push(createUserAuditEvent(
+            request,
+            change.collection,
+            "delete",
+            change.id,
+            change.existing,
+            null,
+            new Date(now),
+          ));
+        }
         database[change.collection] = change.rows;
         continue;
       }
@@ -1155,7 +1323,17 @@ function patchDatabaseCollections(contents) {
       else change.rows.unshift(item);
       database[change.collection] = change.rows;
       change.item = item;
+      auditEvents.push(createUserAuditEvent(
+        request,
+        change.collection,
+        "upsert",
+        change.id,
+        change.existing,
+        item,
+        new Date(now),
+      ));
     }
+    prependUserAuditLogs(database, auditEvents);
     writeDatabase(database);
     return jsonResponse({
       ok: true,

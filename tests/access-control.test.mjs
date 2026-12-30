@@ -13,14 +13,18 @@ test("technician sees no financial or employee administration records", () => {
     incomes: [{ id: "income-1", amount: 100 }],
     expenses: [{ id: "expense-1", amount: 20 }],
     financeSettings: [{ id: "cash-start", openingCash: 100 }],
+    logs: [{ id: "audit-1", type: "audit" }],
     employeeProfiles: [{ id: "e1" }],
+    systemEvents: [{ id: "audit-1", type: "audit" }],
   };
   const visible = readableDatabaseForRole(database, "technician");
 
   assert.deepEqual(visible.incomes, []);
   assert.deepEqual(visible.expenses, []);
   assert.deepEqual(visible.financeSettings, []);
+  assert.deepEqual(visible.logs, []);
   assert.deepEqual(visible.employeeProfiles, []);
+  assert.deepEqual(visible.systemEvents, []);
   assert.equal(database.incomes.length, 1);
 });
 
@@ -54,7 +58,6 @@ test("technician can update shop operations without overwriting hidden finance d
     ...readableDatabaseForRole(current, "technician"),
     clients: [{ id: "c1" }, { id: "c2" }],
     orders: [{ id: "o1" }],
-    logs: [{ id: "log-1" }],
   };
   const result = databaseForRoleWrite(current, incoming, "technician");
 
@@ -73,6 +76,12 @@ test("non-admin roles cannot edit protected collections or financial records", (
   assert.equal(roleCanWriteCollection("manager", "financeSettings"), true);
   assert.equal(roleCanWriteCollection("technician", "financeSettings"), false);
   assert.equal(roleCanWriteCollection("manager", "employeeProfiles"), false);
+  assert.equal(roleCanWriteCollection("admin", "systemEvents"), false);
+  assert.equal(roleCanWriteCollection("manager", "systemEvents"), false);
+  assert.equal(roleCanWriteCollection("technician", "systemEvents"), false);
+  assert.equal(roleCanWriteCollection("admin", "logs"), false);
+  assert.equal(roleCanWriteCollection("manager", "logs"), false);
+  assert.equal(roleCanWriteCollection("technician", "logs"), false);
   assert.equal(roleCanWriteCollection("technician", "incomes"), false);
   assert.equal(roleCanWriteCollection("readonly", "clients"), false);
 

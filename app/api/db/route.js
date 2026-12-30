@@ -193,7 +193,9 @@ export async function GET(request) {
       const expectedProperty = archiveAction === "years" ? "years" : "logs";
       if (!Array.isArray(payload[expectedProperty])) {
         return NextResponse.json(
-          { error: "Обновите опубликованную версию Google Apps Script для просмотра архива журнала" },
+          {
+            error: "Ответ Apps Script не содержит архив. Проверьте, что приложение обращается к развертыванию с обработчиком архива.",
+          },
           { status: 502 },
         );
       }

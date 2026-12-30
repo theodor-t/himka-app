@@ -10,7 +10,7 @@ const code = await readFile(
 
 function createMigrationContext({ legacyValue, initialCell = "" }) {
   const cells = new Map([["1,1", initialCell]]);
-  const properties = { AUTOSPA_DB: legacyValue };
+  const properties = { AUTOSPA_DB: legacyValue, API_KEY: "test-api-key" };
   const logs = [];
   let uuidSequence = 0;
   function getCoordinates(row, column, rowCount = 1, columnCount = 1) {
@@ -140,6 +140,9 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
     archive: () => context.archiveOldAuditLogs(),
     archiveYears: () => Array.from(context.getAuditArchiveYears()),
     archivedLogs: (year) => Array.from(context.getAuditArchiveLogs(year)),
+    getArchiveYearsResponse: () => JSON.parse(context.doGet({
+      parameter: { key: "test-api-key", action: "listAuditArchiveYears" },
+    }).content),
     patchCollections: (request) =>
       JSON.parse(context.patchDatabaseCollections(JSON.stringify(request)).content),
     patchCollection: (request) =>
@@ -281,6 +284,7 @@ test("expired logs archive by year, remain readable, and are not duplicated on s
 
   assert.equal(migration.archive(), 1);
   assert.deepEqual(migration.archiveYears(), [2024]);
+  assert.deepEqual(Array.from(migration.getArchiveYearsResponse().years), [2024]);
   assert.deepEqual(Array.from(migration.read().logs, (event) => event.id), ["audit-active"]);
   assert.deepEqual(Array.from(migration.archivedLogs(2024), (event) => event.id), ["audit-expired"]);
   assert.equal(migration.archive(), 0);

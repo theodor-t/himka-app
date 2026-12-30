@@ -14,15 +14,18 @@ import {
   renderReminderTemplate,
 } from "./lib/messages.mjs";
 
-const TABS = [
+const PRIMARY_TABS = [
   ["today", "Сегодня"],
   ["orders", "Заказы"],
-  ["reminders", "Напоминания", "Напом."],
   ["customers", "Клиенты"],
-  ["stock", "Склад"],
   ["finance", "Финансы"],
+];
+const MORE_TABS = [
+  ["reminders", "Напоминания"],
+  ["stock", "Склад"],
   ["videos", "Видео"],
 ];
+const TABS = [...PRIMARY_TABS, ...MORE_TABS];
 const ORDER_TABS = [
   ["today", "Сегодня"],
   ["work", "В работе"],
@@ -94,6 +97,7 @@ export default function Home() {
   const [authError, setAuthError] = useState("");
   const [db, setDb] = useState(null);
   const [tab, setTab] = useState("today");
+  const [moreOpen, setMoreOpen] = useState(false);
   const [orderTab, setOrderTab] = useState("today");
   const [query, setQuery] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -105,12 +109,32 @@ export default function Home() {
   const [conflict, setConflict] = useState(null);
   const [busyLabel, setBusyLabel] = useState("");
   const loadingRef = useRef(false);
+  const moreMenuRef = useRef(null);
+  const moreButtonRef = useRef(null);
 
   useEffect(() => {
     apiGet("/api/auth")
       .then((result) => setAuth({ checked: true, user: result.user, role: result.role }))
       .catch(() => setAuth({ checked: true, user: null, role: null }));
   }, []);
+
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (!moreMenuRef.current?.contains(event.target)) setMoreOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key !== "Escape") return;
+      setMoreOpen(false);
+      moreButtonRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [moreOpen]);
 
   const load = async (quiet = false) => {
     if (!auth.user || loadingRef.current) return;
@@ -388,6 +412,7 @@ export default function Home() {
 
   const allOrders = db.clients || [];
   const appointments = allOrders.filter((item) => !["Отменен", "Не пришел"].includes(item.status));
+  const moreActive = MORE_TABS.some(([id]) => id === tab);
 
   return (
     <main className="app-shell">
@@ -504,12 +529,52 @@ export default function Home() {
       )}
 
       <nav className="dock" aria-label="Основная навигация">
-        {TABS.map(([id, label, shortLabel = label]) => (
-          <button key={id} type="button" className={tab === id ? "active" : ""} onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined}>
-            <span className={`dock-icon dock-${id}`} />
-            <small>{shortLabel}</small>
+        {PRIMARY_TABS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={tab === id ? "active" : ""}
+            onClick={() => {
+              setTab(id);
+              setMoreOpen(false);
+              moreButtonRef.current?.focus();
+            }}
+            aria-current={tab === id ? "page" : undefined}
+          >
+            <NavIcon id={id} />
+            <small>{label}</small>
           </button>
         ))}
+        <div className="dock-more" ref={moreMenuRef}>
+          <button
+            ref={moreButtonRef}
+            type="button"
+            className={moreActive || moreOpen ? "active" : ""}
+            aria-label="Ещё разделы"
+            aria-expanded={moreOpen}
+            aria-controls="more-menu-list"
+            onClick={() => setMoreOpen((current) => !current)}
+          >
+            <NavIcon id="more" />
+            <small>Ещё</small>
+          </button>
+          {moreOpen && (
+            <div className="more-menu" id="more-menu-list" aria-label="Дополнительные разделы">
+              {MORE_TABS.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={tab === id ? "active" : ""}
+                  onClick={() => { setTab(id); setMoreOpen(false); }}
+                  aria-current={tab === id ? "page" : undefined}
+                >
+                  <NavIcon id={id} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </nav>
 
       {formOpen && (
@@ -691,6 +756,67 @@ function Metric({ label, value }) {
 function StatusDot({ status }) {
   const type = isDone(status) ? "done" : isWork(status) ? "work" : "wait";
   return <span className={`status-dot ${type}`} />;
+}
+
+function NavIcon({ id }) {
+  const icons = {
+    today: (
+      <>
+        <rect x="3.5" y="5" width="17" height="16" rx="2.5" />
+        <path d="M8 3.5v3M16 3.5v3M3.5 9.5h17" />
+      </>
+    ),
+    orders: (
+      <>
+        <path d="M8 4H5.5A2.5 2.5 0 0 0 3 6.5v13A1.5 1.5 0 0 0 4.5 21h15a1.5 1.5 0 0 0 1.5-1.5v-13A2.5 2.5 0 0 0 18.5 4H16" />
+        <rect x="8" y="2.5" width="8" height="4" rx="1.5" />
+        <path d="M7 11h10M7 15h10" />
+      </>
+    ),
+    customers: (
+      <>
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.5a3.5 3.5 0 0 1 0 6.8M18 14a5.5 5.5 0 0 1 3.5 5" />
+      </>
+    ),
+    finance: (
+      <>
+        <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H20v15H5.5A2.5 2.5 0 0 1 3 17.5z" />
+        <path d="M3 8h17M16 13h4" />
+        <circle cx="16" cy="13" r="1" fill="currentColor" stroke="none" />
+      </>
+    ),
+    reminders: (
+      <>
+        <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+      </>
+    ),
+    stock: (
+      <>
+        <path d="m3 7 9-4 9 4v10l-9 4-9-4z" />
+        <path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4" />
+      </>
+    ),
+    videos: (
+      <>
+        <rect x="3" y="5" width="18" height="14" rx="3" />
+        <path d="m10 9 5 3-5 3z" />
+      </>
+    ),
+    more: (
+      <>
+        <circle cx="5" cy="12" r="1" />
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+      </>
+    ),
+  };
+
+  return (
+    <svg className="dock-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      {icons[id] || icons.more}
+    </svg>
+  );
 }
 
 function OrderPhone({ phone, car }) {

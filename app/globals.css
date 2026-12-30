@@ -1107,16 +1107,19 @@ textarea:focus {
 .customer-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
+  gap: 12px;
+  padding: 16px;
 }
 
 .customer-open {
   grid-column: 1 / -1;
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  padding: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(110px, auto);
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  padding: 2px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1127,13 +1130,6 @@ textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
   border-radius: 10px;
-}
-
-.customer-open-label {
-  grid-column: 1 / -1;
-  color: var(--muted);
-  font-size: 10px;
-  text-align: right;
 }
 
 .customer-card > .order-contact {
@@ -1160,19 +1156,18 @@ textarea:focus {
 }
 
 .customer-cars {
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: none;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .customer-history {
   grid-column: 1 / -1;
   display: grid;
-  gap: 6px;
-  padding: 8px;
+  gap: 8px;
+  padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--surface-2);
 }
 
@@ -1180,16 +1175,17 @@ textarea:focus {
   width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 3px 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
+  gap: 5px 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
   color: var(--text);
   text-align: left;
 }
 
-.customer-visit:last-child {
-  border-bottom: 0;
+.customer-visit:hover {
+  background: var(--surface-2);
 }
 
 .customer-visit span,
@@ -1203,6 +1199,7 @@ textarea:focus {
   grid-column: 2;
   grid-row: 1;
   align-self: start;
+  text-align: right;
 }
 
 .customer-main {
@@ -1237,7 +1234,7 @@ textarea:focus {
 }
 
 .customer-meta {
-  min-width: 90px;
+  min-width: 110px;
   display: grid;
   justify-items: end;
   align-content: center;
@@ -1260,6 +1257,23 @@ textarea:focus {
 
 .customer-dialog {
   gap: 14px;
+}
+
+.customer-modal-backdrop {
+  align-items: center;
+  padding:
+    calc(env(safe-area-inset-top) + 8px)
+    12px
+    calc(env(safe-area-inset-bottom) + 8px);
+}
+
+.customer-modal-backdrop .customer-dialog {
+  width: min(720px, 100%);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px);
+  padding: 20px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 22px;
+  gap: 16px;
 }
 
 .customer-dialog-summary {

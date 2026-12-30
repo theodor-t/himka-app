@@ -6,6 +6,7 @@ import { apiDelete, apiGet, apiPost } from "./lib/api-client.mjs";
 import { amountToCents, centsToAmount, dateTimeText, localDateTimeValue, money, parseDate } from "./lib/format.mjs";
 import { buildDeleteOrderOperations, buildOrderOperations } from "./lib/order-operations.mjs";
 import { buildCustomerProfileOperations } from "./lib/customer-operations.mjs";
+import { matchesOrderDate } from "./lib/order-filters.mjs";
 import { paginateRecords } from "./lib/pagination.mjs";
 import {
   calculateCashFlow,
@@ -16,6 +17,8 @@ import { buildFinanceResetOperations } from "./lib/finance-reset.mjs";
 import { ROLE_LABELS, roleCanWriteCollection } from "./lib/access-control.mjs";
 import {
   buildWinbackRecipients,
+  findLastVisit,
+  findNextAppointment,
   getReminderTemplates,
   normalizePhoneForMessaging,
   REMINDER_VARIABLES,
@@ -505,12 +508,27 @@ export default function Home() {
   };
 
   const openReminder = (kind, recipient) => {
+    const phoneKey = normalizePhoneForMessaging(recipient.phone);
+    const relatedVisits = recordList(db.clients).filter((visit) =>
+      (recipient.customerId && String(visit.customerId || "") === String(recipient.customerId)) ||
+      (phoneKey && normalizePhoneForMessaging(visit.phone) === phoneKey),
+    );
+    const matchingWinback = buildWinbackRecipients(db.customers || [], db.clients || []).find((item) =>
+      (recipient.customerId && String(item.customerId || "") === String(recipient.customerId)) ||
+      (phoneKey && normalizePhoneForMessaging(item.phone) === phoneKey),
+    );
     setReminderRequest({
       templateId: kind === "winback" ? "default-winback-ru" : "default-appointment-ru",
       kind,
       recipientId: String(recipient.reminderId || recipient.id || ""),
       phone: recipient.phone || "",
-      recipient: { ...recipient },
+      recipient: {
+        ...recipient,
+        lastVisit: recipient.lastVisit ||
+          matchingWinback?.lastVisit ||
+          findLastVisit(relatedVisits)?.datetime ||
+          "",
+      },
     });
     setMoreOpen(false);
   };
@@ -1168,14 +1186,21 @@ function ReminderComposer({ request, db, onClose, onOpenAllTemplates }) {
     setChannelNotice("");
   }, [request]);
 
-  const templates = getReminderTemplates(db.messageTemplates, request.kind);
-  const selectedTemplate = templates.find((item) => String(item.id) === selectedTemplateId) ||
-    templates[0] ||
-    null;
+  const templates = getReminderTemplates(db.messageTemplates);
   const recipient = {
     ...request.recipient,
     phone: request.phone || request.recipient?.phone || "",
   };
+  const hasAppointmentDate = Boolean(parseDate(recipient.datetime));
+  const hasLastVisitDate = Boolean(parseDate(recipient.lastVisit));
+  const templateAvailable = (template) => template.kind === "appointment"
+    ? hasAppointmentDate
+    : hasLastVisitDate;
+  const availableTemplates = templates.filter(templateAvailable);
+  const selectedTemplate = availableTemplates.find((item) => String(item.id) === selectedTemplateId) ||
+    availableTemplates.find((item) => String(item.id) === request.templateId) ||
+    availableTemplates[0] ||
+    null;
   const message = selectedTemplate
     ? renderReminderTemplate(
         selectedTemplate.body || selectedTemplate.message || "",
@@ -1207,9 +1232,11 @@ function ReminderComposer({ request, db, onClose, onOpenAllTemplates }) {
         </p>
         <div className="reminder-guide-note">
           <p>
-            {request.kind === "winback"
-              ? "Вы открыли сообщение из карточки клиента — здесь шаблоны возврата клиента. Чтобы напомнить дату и время, откройте будущую запись и нажмите «Напомнить»."
-              : "Это напоминание о конкретной будущей записи. Проверьте дату и время в тексте перед отправкой."}
+            {selectedTemplate?.kind === "winback"
+              ? "Выберите шаблон возврата клиента. Шаблоны о записи тоже показаны ниже, если у клиента есть будущая запись."
+              : selectedTemplate?.kind === "appointment"
+                ? "Выберите шаблон напоминания о записи. Дата и время взяты из будущей записи."
+                : "Чтобы использовать шаблон, откройте карточку с историей визитов или будущей записью."}
           </p>
           <button type="button" className="text-button" onClick={onOpenAllTemplates}>Открыть все шаблоны</button>
         </div>
@@ -1218,16 +1245,16 @@ function ReminderComposer({ request, db, onClose, onOpenAllTemplates }) {
           <select
             value={selectedTemplate ? String(selectedTemplate.id) : ""}
             onChange={(event) => setSelectedTemplateId(event.target.value)}
-            disabled={!templates.length}
+            disabled={!availableTemplates.length}
           >
             {templates.map((template) => (
-              <option key={template.id} value={template.id}>
-                {template.name} · {template.language === "ro" ? "RO" : "RU"}
+              <option key={template.id} value={template.id} disabled={!templateAvailable(template)}>
+                {template.name} · {template.language === "ro" ? "RO" : "RU"} · {template.kind === "winback" ? "Возврат" : "Запись"}
               </option>
             ))}
           </select>
         </label>
-        {request.kind === "winback" && (
+        {selectedTemplate?.kind === "winback" && (
           <label>
             Скидка
             <input value={discount} onChange={(event) => setDiscount(event.target.value)} placeholder="Например, 15%" />
@@ -1235,7 +1262,7 @@ function ReminderComposer({ request, db, onClose, onOpenAllTemplates }) {
         )}
         <div className="reminder-compose-preview">
           <small>Предпросмотр сообщения</small>
-          <p>{message || "Нет доступных шаблонов этого типа."}</p>
+          <p>{message || "Для доступных шаблонов не хватает даты будущей записи или предыдущего визита."}</p>
         </div>
         {!normalizePhoneForMessaging(recipient.phone) && (
           <p className="notice error">У клиента нет корректного номера телефона.</p>
@@ -1319,11 +1346,12 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
   const [searchText, setSearchText] = useState("");
   const [filterDate, setFilterDate] = useState("");
   const [sortOrder, setSortOrder] = useState("asc");
+  const todayDateKey = localDateKey(new Date());
 
   const rows = useMemo(() => {
     let sourceRows;
     if (orderTab === "today") {
-      sourceRows = appointments.filter((item) => sameDay(item.datetime));
+      sourceRows = appointments;
     } else if (orderTab === "work") {
       sourceRows = appointments.filter((item) => isWork(item.status));
     } else if (orderTab === "done") {
@@ -1358,7 +1386,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
         item.comment,
       ].some((value) => String(value || "").toLocaleLowerCase("ru").includes(normalizedSearch));
       const rowDate = orderTab === "debts" ? item.date : item.datetime || item.date;
-      return matchesSearch && (!filterDate || localDateKey(rowDate) === filterDate);
+      return matchesSearch && matchesOrderDate(rowDate, orderTab, filterDate, todayDateKey);
     });
 
     const direction = sortOrder === "asc" ? 1 : -1;
@@ -1367,7 +1395,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
       const secondDate = parseDate(orderTab === "debts" ? second.date : second.datetime)?.getTime() || 0;
       return (firstDate - secondDate) * direction;
     });
-  }, [allOrders, appointments, db.debts, filterDate, orderTab, searchText, sortOrder]);
+  }, [allOrders, appointments, db.debts, filterDate, orderTab, searchText, sortOrder, todayDateKey]);
   const pagination = usePagination(rows);
   const winbackRecipients = useMemo(
     () => buildWinbackRecipients(db.customers || [], allOrders),
@@ -1927,12 +1955,6 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
     .map((item) => ({ id: `legacy:${item.phone || item.id}`, name: item.customerName || "", phone: item.phone || "", car: item.car || "", legacy: true }));
   const allCustomers = [...customers, ...legacyCustomers, ...legacyWithoutId]
     .filter((customer, index, rows) => rows.findIndex((row) => String(row.id) === String(customer.id)) === index);
-  const matching = allCustomers.filter((customer) =>
-    !normalized ||
-    `${customer.name || ""} ${customer.phone || ""} ${customerMetrics(customer).vehicles.join(" ")}`
-      .toLowerCase()
-      .includes(normalized),
-  );
   const customerMetrics = (customer) => {
     const history = clients.filter((item) =>
       (customer.id && String(item.customerId || "") === String(customer.id)) ||
@@ -1985,17 +2007,67 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
         !linkedVisitIds.has(String(debt.orderId || debt.clientId || "")),
       )
       .reduce((sum, debt) => sum + amountToCents(debt.amount), 0);
-    const lastVisit = history
-      .map((item) => parseDate(item.datetime))
-      .filter(Boolean)
-      .sort((first, second) => second.getTime() - first.getTime())[0] || null;
+    const lastVisitRecord = findLastVisit(history);
+    const lastVisit = lastVisitRecord ? parseDate(lastVisitRecord.datetime) : null;
     const vehicles = [...new Set([
       ...history.map((item) => item.car).filter(Boolean),
       ...(recordList(db.vehicles).filter((vehicle) =>
         String(vehicle.customerId) === String(customer.id),
       ).map((vehicle) => vehicle.makeModel || vehicle.name).filter(Boolean)),
     ])];
-    return { history, paidCents, debtCents: debtCents + customerDebt, lastVisit, vehicles };
+    const historyName = history.find((visit) => String(visit.customerName || "").trim())?.customerName || "";
+    return {
+      history,
+      paidCents,
+      debtCents: debtCents + customerDebt,
+      lastVisit,
+      vehicles,
+      displayName: customer.name || historyName,
+    };
+  };
+  const matching = allCustomers.filter((customer) =>
+    !normalized ||
+    `${customer.name || ""} ${customer.phone || ""} ${customerMetrics(customer).vehicles.join(" ")}`
+      .toLowerCase()
+      .includes(normalized),
+  );
+  const openCustomerReminder = (customer) => {
+    const metrics = customerMetrics(customer);
+    const now = new Date();
+    const upcomingVisit = findNextAppointment(metrics.history, now);
+
+    setSelectedCustomer(null);
+    if (upcomingVisit) {
+      openReminder("appointment", {
+        ...upcomingVisit,
+        reminderId: upcomingVisit.id,
+        name: metrics.displayName || upcomingVisit.customerName || "",
+        phone: customer.phone || upcomingVisit.phone || "",
+      });
+      return;
+    }
+
+    const lastVisit = findLastVisit(metrics.history, now);
+    const hasCustomerRecord = customers.some((item) => String(item.id) === String(customer.id));
+    const hasLinkedVisits = metrics.history.some((item) => String(item.customerId || "") === String(customer.id));
+    const phoneKey = normalizePhoneForMessaging(customer.phone);
+    const winbackId = hasCustomerRecord || hasLinkedVisits
+      ? `customer:${customer.id}`
+      : phoneKey
+        ? `phone:${phoneKey}`
+        : "";
+    const winbackRecipient = winbackRecipients.find((item) => item.id === winbackId);
+    const recipientId = winbackRecipient?.id || winbackId || String(customer.id);
+    openReminder("winback", {
+      ...winbackRecipient,
+      id: recipientId,
+      reminderId: recipientId,
+      customerId: customer.id,
+      name: metrics.displayName || "",
+      car: lastVisit?.car || metrics.vehicles[0] || "",
+      phone: customer.phone || lastVisit?.phone || "",
+      lastVisit: winbackRecipient?.lastVisit || lastVisit?.datetime || "",
+    });
   };
   const visible = [...matching].sort((first, second) => {
     const firstMetrics = customerMetrics(first);
@@ -2022,7 +2094,7 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
       <div className="card-list customer-list">
         {pagination.items.map((customer) => {
           const metrics = customerMetrics(customer);
-          const { history, paidCents, debtCents, lastVisit, vehicles } = metrics;
+          const { history, paidCents, debtCents, lastVisit, vehicles, displayName } = metrics;
           const lastVisitText = lastVisit
             ? lastVisit.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" })
             : "Нет визитов";
@@ -2042,7 +2114,7 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
           const winbackRecipient = winbackRecipients.find((item) => item.id === winbackId);
           const contactRecipient = winbackRecipient || {
             id: winbackId || String(customer.id),
-            name: customer.name || "",
+            name: displayName || "",
             car: last?.car || vehicles[0] || "",
             phone: customer.phone || last?.phone || "",
             lastVisit: "",
@@ -2053,14 +2125,15 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
               <button
                 type="button"
                 className="customer-open"
+                aria-label={`Карточка клиента: ${displayName || customer.phone || ""}`}
                 aria-haspopup="dialog"
                 aria-expanded={String(selectedCustomer?.id) === String(customer.id)}
                 onClick={() => setSelectedCustomer(customer)}
               >
                 <div className="customer-main">
-                  <div className="customer-avatar">{(customer.name || customer.phone || "К").slice(0, 1).toUpperCase()}</div>
+                  <div className="customer-avatar">{(displayName || customer.phone || "К").slice(0, 1).toUpperCase()}</div>
                   <div>
-                    <h3>{customer.name || "Имя не указано"}</h3>
+                    <h3>{displayName || "Имя не указано"}</h3>
                     {contactPhone
                       ? <span className="customer-phone">{contactPhone}</span>
                       : <span className="customer-phone">Телефон не указан</span>}
@@ -2072,18 +2145,12 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
                   <small>{history.length} визитов · {lastVisitText}</small>
                   {debtCents > 0 && <strong className="debt">Долг {money(centsToAmount(debtCents))}</strong>}
                 </div>
-                <span className="customer-open-label">Открыть карточку</span>
               </button>
               <OrderPhone
                 phone={contactPhone}
                 car={last?.car || vehicles[0] || customer.name || ""}
                 showPhone={false}
-                onReminder={() => openReminder("winback", {
-                  ...contactRecipient,
-                  reminderId: contactRecipient.id,
-                  name: customer.name || contactRecipient.name || "",
-                  phone: contactPhone,
-                })}
+                onReminder={() => openCustomerReminder(customer)}
               />
             </article>
           );
@@ -2114,22 +2181,7 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
             setSelectedCustomer(null);
             openForm(draft);
           }}
-          onReminder={() => {
-            const metrics = customerMetrics(selectedCustomer);
-            const last = metrics.history.slice().sort((first, second) =>
-              (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
-            )[0];
-            const phone = selectedCustomer.phone || last?.phone || "";
-            setSelectedCustomer(null);
-            openReminder("winback", {
-              id: `customer:${selectedCustomer.id}`,
-              reminderId: `customer:${selectedCustomer.id}`,
-              customerId: selectedCustomer.id,
-              name: selectedCustomer.name,
-              car: last?.car || metrics.vehicles[0] || "",
-              phone,
-            });
-          }}
+          onReminder={() => openCustomerReminder(selectedCustomer)}
         />
       )}
     </>
@@ -2138,13 +2190,13 @@ function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, s
 
 function CustomerDialog({ customer, metrics, saving, onClose, onSave, onSaved, onOpenOrder, onRepeat, onReminder }) {
   const [editing, setEditing] = useState(false);
-  const [name, setName] = useState(customer.name || "");
+  const [name, setName] = useState(metrics.displayName || customer.name || "");
   const [phone, setPhone] = useState(customer.phone || "");
   const history = metrics.history.slice().sort((first, second) =>
     (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
   );
   const pagination = usePagination(history);
-  const lastVisit = history[0];
+  const lastVisit = findLastVisit(history);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -2156,7 +2208,7 @@ function CustomerDialog({ customer, metrics, saving, onClose, onSave, onSaved, o
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop customer-modal-backdrop"
       role="presentation"
       onMouseDown={(event) => event.target === event.currentTarget && !saving && onClose()}
     >
@@ -2164,7 +2216,7 @@ function CustomerDialog({ customer, metrics, saving, onClose, onSave, onSaved, o
         <div className="sheet-head">
           <div>
             <p className="eyebrow">Карточка клиента</p>
-            <h2 id="customer-dialog-title">{customer.name || "Новый клиент"}</h2>
+            <h2 id="customer-dialog-title">{name.trim() || "Новый клиент"}</h2>
           </div>
           <button type="button" disabled={saving} onClick={onClose}>Закрыть</button>
         </div>

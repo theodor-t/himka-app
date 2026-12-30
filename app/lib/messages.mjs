@@ -137,6 +137,39 @@ export function appointmentReminderMessage(
   return renderReminderTemplate(template, client, language);
 }
 
+export function findNextAppointment(visits = [], now = new Date()) {
+  const cutoff = parseRecordDate(now);
+  if (!cutoff || !Array.isArray(visits)) return null;
+  return visits
+    .filter((visit) => {
+      const date = parseRecordDate(visit?.datetime);
+      return date &&
+        date.getTime() >= cutoff.getTime() &&
+        !["Выполнено", "Готов", "Готово", "Выдан", "Отменен", "Не пришел"].includes(visit.status);
+    })
+    .sort((first, second) =>
+      parseRecordDate(first.datetime).getTime() - parseRecordDate(second.datetime).getTime(),
+    )[0] || null;
+}
+
+export function findLastVisit(visits = [], now = new Date()) {
+  const cutoff = parseRecordDate(now);
+  if (!cutoff || !Array.isArray(visits)) return null;
+  const pastVisits = visits
+    .filter((visit) => {
+      const date = parseRecordDate(visit?.datetime);
+      return date &&
+        date.getTime() <= cutoff.getTime() &&
+        !["Отменен", "Не пришел"].includes(visit.status);
+    })
+    .sort((first, second) =>
+      parseRecordDate(second.datetime).getTime() - parseRecordDate(first.datetime).getTime(),
+    );
+  return pastVisits.find((visit) =>
+    ["Выполнено", "Готов", "Готово", "Выдан"].includes(visit.status),
+  ) || pastVisits[0] || null;
+}
+
 export function normalizePhoneForMessaging(phone, defaultCountryCode = "373") {
   const rawPhone = String(phone || "").trim();
   let digits = rawPhone.replace(/\D/g, "");

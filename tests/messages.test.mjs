@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   appointmentReminderMessage,
   buildWinbackRecipients,
+  findLastVisit,
+  findNextAppointment,
   getReminderTemplates,
   normalizePhoneForMessaging,
   REMINDER_TEMPLATE_DEFAULTS,
@@ -92,6 +94,38 @@ test("reminder templates include legacy saved entries and keep default appointme
   assert.equal(
     getReminderTemplates([], "appointment").length,
     REMINDER_TEMPLATE_DEFAULTS.filter((item) => item.kind === "appointment").length,
+  );
+});
+
+test("customer reminder uses the nearest future appointment and skips completed or cancelled visits", () => {
+  const now = new Date("2026-12-30T12:00:00");
+  const next = findNextAppointment([
+    { id: "later", datetime: "2027-01-03T10:00:00", status: "В ожидании" },
+    { id: "tomorrow", datetime: "2026-12-31T09:00:00", status: "В ожидании" },
+    { id: "done", datetime: "2026-12-31T08:00:00", status: "Готово" },
+    { id: "cancelled", datetime: "2026-12-31T07:00:00", status: "Отменен" },
+    { id: "past", datetime: "2026-12-29T10:00:00", status: "В ожидании" },
+  ], now);
+
+  assert.equal(next.id, "tomorrow");
+});
+
+test("last visit uses the latest completed past order and excludes cancelled or future records", () => {
+  const now = new Date("2026-12-30T12:00:00");
+  const last = findLastVisit([
+    { id: "latest-done", datetime: "2026-12-29T10:00:00", status: "Выдан" },
+    { id: "past-pending", datetime: "2026-12-30T10:00:00", status: "В ожидании" },
+    { id: "cancelled", datetime: "2026-12-30T11:00:00", status: "Отменен" },
+    { id: "future-done", datetime: "2026-12-31T10:00:00", status: "Готово" },
+  ], now);
+
+  assert.equal(last.id, "latest-done");
+  assert.equal(
+    findLastVisit(
+      [{ id: "legacy-visit", datetime: "2026-12-29T10:00:00", status: "В ожидании" }],
+      now,
+    ).id,
+    "legacy-visit",
   );
 });
 

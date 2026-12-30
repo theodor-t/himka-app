@@ -779,13 +779,6 @@ export default function Home() {
         />
       )}
 
-      {tab !== "finance" && tab !== "stock" && tab !== "services" && tab !== "videos" && tab !== "reminders" && tab !== "logs" && (
-        <button className="floating-add" type="button" onClick={() => { setEditing(null); setFormOpen(true); }} aria-label="Новая запись">
-          <span>+</span>
-          Запись
-        </button>
-      )}
-
       <nav className="dock" aria-label="Основная навигация">
         {PRIMARY_TABS.map(([id, label]) => (
           <button
@@ -904,6 +897,9 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
           <h2>На сегодня</h2>
           <p className="today-date">{new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" })}</p>
         </div>
+        <button className="primary-button static-add" type="button" onClick={() => openForm()} aria-label="Новая запись">
+          + Запись
+        </button>
       </section>
       <section className="windows-section">
         <div className="windows-head">

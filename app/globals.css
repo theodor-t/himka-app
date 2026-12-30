@@ -2397,22 +2397,12 @@ textarea:focus {
   white-space: nowrap;
 }
 
-.floating-add {
-  position: fixed;
-  right: 16px;
-  bottom: calc(env(safe-area-inset-bottom) + 96px);
-  z-index: 30;
-  min-width: 112px;
-  height: 56px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border: 1px solid #3a424b;
-  border-radius: 18px;
-  background: #232a31;
-  color: var(--text);
-  font-weight: 800;
+.static-add {
+  width: auto;
+  min-height: 48px;
+  flex: 0 0 auto;
+  padding: 0 14px;
+  white-space: nowrap;
 }
 
 .datetime-control {
@@ -2454,11 +2444,6 @@ textarea:focus {
   stroke: currentColor;
   stroke-width: 1.7;
   color: var(--muted);
-}
-
-.floating-add span {
-  font-size: 24px;
-  line-height: 1;
 }
 
 .dock {
@@ -2911,10 +2896,6 @@ textarea:focus {
   .app-shell {
     max-width: 760px;
     margin: 0 auto;
-  }
-
-  .floating-add {
-    right: max(16px, calc((100vw - 760px) / 2 + 16px));
   }
 
   .dock {

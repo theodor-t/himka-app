@@ -5,7 +5,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiGet, apiPost } from "./lib/api-client.mjs";
 import { amountToCents, centsToAmount, dateTimeText, localDateTimeValue, money, parseDate } from "./lib/format.mjs";
 import { buildDeleteOrderOperations, buildOrderOperations } from "./lib/order-operations.mjs";
-import { calculateCashFlow, calculateOrderMaterialCost, getOrderPrice } from "./lib/finance-report.mjs";
+import {
+  calculateCashFlow,
+  calculateNetProfitCents,
+  calculateOrderMaterialCost,
+  getOrderPrice,
+} from "./lib/finance-report.mjs";
 import { buildFinanceResetOperations } from "./lib/finance-reset.mjs";
 import { roleCanWriteCollection } from "./lib/access-control.mjs";
 import {
@@ -827,6 +832,7 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
                 <p>{item.service || "Услуга не указана"} · {parseDate(item.datetime)?.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) || "—"}</p>
                 <OrderPhone
                   phone={item.phone}
+                  car={item.car}
                   onReminder={() => openReminder("appointment", item)}
                 />
               </div>
@@ -970,7 +976,7 @@ function NavIcon({ id }) {
   );
 }
 
-function OrderPhone({ phone, showPhone = true, onReminder }) {
+function OrderPhone({ phone, car = "", showPhone = true, onReminder }) {
   const digits = normalizePhoneForMessaging(phone);
   return (
     <div className="order-contact">
@@ -980,7 +986,7 @@ function OrderPhone({ phone, showPhone = true, onReminder }) {
           <a
             className="contact-action"
             href={`tel:+${digits}`}
-            aria-label={`Позвонить клиенту ${car || ""} ${phone}`}
+            aria-label={`Позвонить клиенту ${car} ${phone}`}
             onClick={(event) => event.stopPropagation()}
           >
             <span aria-hidden="true">☎</span>
@@ -1332,6 +1338,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
                   </p>
                   <OrderPhone
                     phone={item.phone}
+                    car={item.car}
                     onReminder={() => openReminder(reminderKind, {
                       ...contactRecipient,
                       reminderId: contactRecipient.id,
@@ -1896,6 +1903,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
               </button>
               <OrderPhone
                 phone={contactPhone}
+                car={last?.car || vehicles[0] || customer.name || ""}
                 showPhone={false}
                 onReminder={() => openReminder("winback", {
                   ...contactRecipient,
@@ -2069,7 +2077,11 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
     (sum, item) => sum + amountToCents(item.reportPrice) - item.materialCost.costCents,
     0,
   );
-  const netProfitCents = machineProfitCents - cashFlow.expenseCents;
+  const netProfitCents = calculateNetProfitCents({
+    vehicleProfitCents: machineProfitCents,
+    expenseCents: cashFlow.expenseCents,
+    incompleteOrderCount: uncalculatedOrders,
+  });
   const periodKeys = [...new Set([
     ...[...incomeRows, ...expenseRows, ...withdrawalRows, ...orders
       .filter((item) => item.financeExcluded !== true)].map((item) => {
@@ -2173,61 +2185,81 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
           ))}
         </select>
       </label>
-      <div className="metrics finance-metrics">
-        <Metric
-          label="Остаток кассы"
-          value={money(centsToAmount(cashFlow.cashCents))}
-          description={`Получено − расходы − снятия ${selectedPeriodLabel}`}
-        />
-        <Metric
-          label="Получено"
-          value={money(centsToAmount(cashFlow.receivedCents))}
-          description={`Оплаты клиентов ${selectedPeriodLabel}`}
-        />
-        <Metric
-          label="Расходы"
-          value={money(centsToAmount(cashFlow.expenseCents))}
-          description={`Записанные расходы ${selectedPeriodLabel}`}
-        />
-        <Metric
-          label="Снято владельцем"
-          value={money(centsToAmount(cashFlow.withdrawalCents))}
-          description={`Снятия ${selectedPeriodLabel}; не расход`}
-        />
-        <Metric
-          label="Долги сейчас"
-          value={money(centsToAmount(debt))}
-          description="Все открытые долги клиентов"
-        />
-      </div>
-      <section className="profit-card">
-        <span>Прибыль с авто</span>
-        <strong>
-          {completedOrders.length > 0 && calculatedOrders.length === 0
-            ? "Не рассчитана"
-            : money(centsToAmount(machineProfitCents))}
-        </strong>
-        <small>
-          Цена заказа минус расходники, отмеченные в заказе. Рассчитано по {calculatedOrders.length} из {completedOrders.length} выполненных авто.
-        </small>
-        {uncalculatedOrders > 0 && (
-          <small className="finance-warning">
-            {uncalculatedOrders} авто не включены: проверь цену и списание расходников в заказах.
-          </small>
-        )}
+      <section className="finance-section">
+        <div className="finance-section-heading">
+          <h2>Движение денег</h2>
+          <small>Касса = получено − расходы − снятия владельца</small>
+        </div>
+        <div className="metric finance-balance">
+          <span>Остаток кассы</span>
+          <strong>{money(centsToAmount(cashFlow.cashCents))}</strong>
+          <small>Период: {selectedPeriodLabel}; долги клиентов в кассу не входят.</small>
+        </div>
+        <div className="metrics finance-support-metrics">
+          <Metric
+            label="Получено от клиентов"
+            value={money(centsToAmount(cashFlow.receivedCents))}
+            description={`Оплаты ${selectedPeriodLabel}`}
+          />
+          <Metric
+            label="Расходы"
+            value={money(centsToAmount(cashFlow.expenseCents))}
+            description={`Записанные расходы ${selectedPeriodLabel}`}
+          />
+          <Metric
+            label="Снято владельцем"
+            value={money(centsToAmount(cashFlow.withdrawalCents))}
+            description="Снятие не уменьшает прибыль"
+          />
+          <Metric
+            label="Долги сейчас"
+            value={money(centsToAmount(debt))}
+            description="Все открытые долги клиентов"
+          />
+        </div>
       </section>
-      <section className="profit-card net-profit-card">
-        <span>Чистая прибыль</span>
-        <strong>{money(centsToAmount(netProfitCents))}</strong>
-        <small>
-          Прибыль рассчитанных авто минус общие расходы {selectedPeriodLabel}.
-          Не записывай здесь расходники, уже списанные в заказах. Снятия владельца не уменьшают прибыль.
-        </small>
-        {uncalculatedOrders > 0 && (
-          <small className="finance-warning">
-            Сумма предварительная: ещё {uncalculatedOrders} выполненных авто не рассчитаны.
-          </small>
-        )}
+      <section className="finance-section">
+        <div className="finance-section-heading">
+          <h2>Прибыль</h2>
+          <small>Снятия владельца не считаются расходом.</small>
+        </div>
+        <div className="finance-profit-grid">
+          <section className="profit-card">
+            <span>Прибыль с авто</span>
+            <strong>
+              {completedOrders.length === 0
+                ? money(0)
+                : calculatedOrders.length === 0
+                  ? "Не рассчитана"
+                  : money(centsToAmount(machineProfitCents))}
+            </strong>
+            <small>
+              Цена заказа минус расходники. Рассчитано {calculatedOrders.length} из {completedOrders.length} выполненных авто.
+              {calculatedOrders.length > 0 && uncalculatedOrders > 0
+                ? ` Сумма ${money(centsToAmount(machineProfitCents))} — только по рассчитанным авто, общий итог неполный.`
+                : ""}
+            </small>
+            {uncalculatedOrders > 0 && (
+              <small className="finance-warning">
+                По {uncalculatedOrders} авто проверь цену и списание расходников в заказах.
+              </small>
+            )}
+          </section>
+          <section className="profit-card net-profit-card">
+            <span>Чистая прибыль</span>
+            <strong>
+              {netProfitCents === null ? "Не рассчитана" : money(centsToAmount(netProfitCents))}
+            </strong>
+            <small>
+              Прибыль с авто минус общие расходы {selectedPeriodLabel}. Расходники, уже учтённые в заказах, повторно не вычитай.
+            </small>
+            {uncalculatedOrders > 0 && (
+              <small className="finance-warning">
+                Итог появится, когда будут рассчитаны все {completedOrders.length} выполненных авто.
+              </small>
+            )}
+          </section>
+        </div>
       </section>
       <div className="finance-actions">
         <button className="primary-button" type="button" onClick={() => { setEditing({ collection: "expenses" }); setOpen(true); }}>+ Добавить расход</button>

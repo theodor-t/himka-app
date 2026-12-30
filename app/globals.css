@@ -1261,13 +1261,48 @@ textarea:focus {
   font-size: 16px;
 }
 
-.finance-metrics {
+.finance-section {
+  display: grid;
+  gap: 8px;
+}
+
+.finance-section-heading {
+  display: grid;
+  gap: 3px;
+}
+
+.finance-section-heading h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.finance-section-heading small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.finance-balance {
+  min-height: 92px;
+  border-color: var(--accent);
+  padding: 14px;
+}
+
+.finance-balance strong {
+  font-size: 22px;
+}
+
+.finance-support-metrics {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.finance-metrics .metric {
+.finance-support-metrics .metric {
   min-height: 112px;
   align-content: start;
+}
+
+.finance-profit-grid {
+  display: grid;
+  gap: 8px;
 }
 
 .finance-form-help {
@@ -2051,8 +2086,8 @@ textarea:focus {
     transform: translateX(-50%);
   }
 
-  .finance-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .finance-profit-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .sheet {

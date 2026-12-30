@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   calculateCashFlow,
+  calculateNetProfitCents,
   calculateOrderMaterialCost,
   getOrderPrice,
 } from "../app/lib/finance-report.mjs";
@@ -41,4 +42,19 @@ test("order material cost requires reviewed usage and a unit cost for every cons
     stockUsageTracked: true,
     stockUsage: [{ qty: 1, unitCost: null }],
   }), { known: false, costCents: 0 });
+});
+
+test("net profit is withheld while completed orders are missing financial data", () => {
+  assert.equal(calculateNetProfitCents({
+    vehicleProfitCents: 0,
+    expenseCents: 32000,
+    incompleteOrderCount: 20,
+  }), null);
+});
+
+test("net profit subtracts operating expenses when every completed order is calculated", () => {
+  assert.equal(calculateNetProfitCents({
+    vehicleProfitCents: 1492000,
+    expenseCents: 32000,
+  }), 1460000);
 });

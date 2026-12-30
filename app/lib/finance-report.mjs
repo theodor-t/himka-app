@@ -16,6 +16,15 @@ export function calculateCashFlow({ incomes = [], expenses = [], withdrawals = [
   };
 }
 
+export function calculateNetProfitCents({
+  vehicleProfitCents,
+  expenseCents,
+  incompleteOrderCount = 0,
+}) {
+  if (incompleteOrderCount > 0) return null;
+  return vehicleProfitCents - expenseCents;
+}
+
 export function getOrderPrice(order) {
   for (const value of [order?.servicePrice, order?.price]) {
     if (

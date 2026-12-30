@@ -5,31 +5,70 @@ export const DEFAULT_REMINDER_TEMPLATES = {
   ro: "Bună ziua, {{client}}! Vă reamintim că aveți o programare la {{business}} pe {{date}}, la ora {{time}}{{service_phrase}}. Vă rugăm să confirmați dacă puteți ajunge. Vă așteptăm!",
 };
 
+export const REMINDER_TEMPLATE_DEFAULTS = [
+  {
+    id: "default-appointment-ru",
+    name: "Напоминание о записи",
+    kind: "appointment",
+    language: "ru",
+    body: DEFAULT_REMINDER_TEMPLATES.ru,
+  },
+  {
+    id: "default-appointment-ro",
+    name: "Reamintire pentru programare",
+    kind: "appointment",
+    language: "ro",
+    body: DEFAULT_REMINDER_TEMPLATES.ro,
+  },
+  {
+    id: "default-winback-ru",
+    name: "Давно не были — скидка",
+    kind: "winback",
+    language: "ru",
+    body: "Здравствуйте, {{client}}! Давно не виделись в {{business}}. Ваш последний визит был {{last_visit}}. Для вас действует скидка {{discount}} на следующий визит. Будем рады вас видеть!",
+  },
+  {
+    id: "default-winback-ro",
+    name: "Ne este dor de dumneavoastră — reducere",
+    kind: "winback",
+    language: "ro",
+    body: "Bună ziua, {{client}}! Nu ne-am mai văzut de ceva timp la {{business}}. Ultima vizită a fost pe {{last_visit}}. Aveți o reducere de {{discount}} la următoarea vizită. Vă așteptăm cu drag!",
+  },
+];
+
 export const REMINDER_VARIABLES = [
   { key: "{{client}}", description: "Имя клиента или название автомобиля" },
+  { key: "{{name}}", description: "Имя клиента" },
+  { key: "{{vehicle}}", description: "Автомобиль клиента" },
   { key: "{{phone}}", description: "Номер телефона клиента" },
   { key: "{{service}}", description: "Название услуги (пусто, если не указана)" },
   { key: "{{service_phrase}}", description: "Услуга с подходящей языку фразой (например, «на услугу»)" },
   { key: "{{date}}", description: "Дата записи в выбранном языке" },
   { key: "{{time}}", description: "Время записи" },
+  { key: "{{last_visit}}", description: "Дата последнего завершённого заказа" },
   { key: "{{price}}", description: "Цена услуги (пусто, если не задана)" },
+  { key: "{{discount}}", description: "Размер скидки, задаётся перед отправкой" },
   { key: "{{business}}", description: "Название мастерской" },
 ];
 
-export function appointmentReminderMessage(
-  client,
-  language = "ru",
-  template = DEFAULT_REMINDER_TEMPLATES[language] || DEFAULT_REMINDER_TEMPLATES.ru,
-) {
+export function renderReminderTemplate(template, client = {}, language = "ru") {
   const isRomanian = language === "ro";
   const locale = isRomanian ? "ro-RO" : "ru-RU";
   const appointment = parseRecordDate(client?.datetime);
+  const lastVisit = parseRecordDate(client?.lastVisit);
   const date = appointment
     ? new Intl.DateTimeFormat(locale, {
         day: "numeric",
         month: "long",
         year: "numeric",
       }).format(appointment)
+    : "";
+  const lastVisitDate = lastVisit
+    ? new Intl.DateTimeFormat(locale, {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      }).format(lastVisit)
     : "";
   const time = appointment
     ? new Intl.DateTimeFormat(locale, {
@@ -46,18 +85,30 @@ export function appointmentReminderMessage(
     ? `${Number(client.servicePrice).toLocaleString(locale)} MDL`
     : "";
   const variables = {
-    client: client?.car || "",
+    client: client?.name || client?.customerName || client?.car || "",
+    name: client?.name || client?.customerName || "",
+    vehicle: client?.car || client?.vehicle || "",
     phone: client?.phone || "",
     service: client?.service || "",
     service_phrase: service.trim(),
     date,
     time,
+    last_visit: lastVisitDate,
     price,
-    business: "ANGEL DETAILING",
+    discount: client?.discount || "",
+    business: client?.business || "ANGEL DETAILING",
   };
   return String(template).replace(/\{\{([a-z_]+)\}\}/gi, (match, key) =>
     Object.hasOwn(variables, key.toLowerCase()) ? variables[key.toLowerCase()] : match,
   );
+}
+
+export function appointmentReminderMessage(
+  client,
+  language = "ru",
+  template = DEFAULT_REMINDER_TEMPLATES[language] || DEFAULT_REMINDER_TEMPLATES.ru,
+) {
+  return renderReminderTemplate(template, client, language);
 }
 
 export function normalizePhoneForMessaging(phone, defaultCountryCode = "373") {
@@ -97,4 +148,64 @@ export function reminderChannelLinks(phone, message) {
       href: digits ? `https://t.me/+${digits}?text=${encodedMessage}` : "",
     },
   ];
+}
+
+export function buildWinbackRecipients(customers = [], visits = [], now = new Date()) {
+  const recipients = new Map();
+  const customerKeysByPhone = new Map();
+  const customerKeysById = new Map();
+
+  for (const customer of customers) {
+    const phone = normalizePhoneForMessaging(customer.phone);
+    const key = customer.id != null
+      ? `customer:${customer.id}`
+      : phone
+        ? `phone:${phone}`
+        : "";
+    if (!key) continue;
+    recipients.set(key, {
+      id: key,
+      customerId: customer.id || "",
+      name: customer.name || "",
+      phone: customer.phone || "",
+      car: "",
+      lastVisit: "",
+    });
+    if (customer.id != null) customerKeysById.set(String(customer.id), key);
+    if (phone) customerKeysByPhone.set(phone, key);
+  }
+
+  for (const visit of visits) {
+    if (!["Выполнено", "Готов", "Готово", "Выдан"].includes(visit.status)) continue;
+    const visitedAt = parseRecordDate(visit.datetime);
+    if (!visitedAt || visitedAt.getTime() > now.getTime()) continue;
+    const phone = normalizePhoneForMessaging(visit.phone);
+    const key = (visit.customerId != null &&
+      (customerKeysById.get(String(visit.customerId)) || `customer:${visit.customerId}`)) ||
+      customerKeysByPhone.get(phone) ||
+      (phone ? `phone:${phone}` : `visit:${visit.id}`);
+    const recipient = recipients.get(key) || {
+      id: key,
+      customerId: visit.customerId || "",
+      name: "",
+      phone: visit.phone || "",
+      car: "",
+      lastVisit: "",
+    };
+    if (
+      !recipient.lastVisit ||
+      visitedAt.getTime() > parseRecordDate(recipient.lastVisit).getTime()
+    ) {
+      recipient.lastVisit = visit.datetime;
+      recipient.car = visit.car || recipient.car;
+      recipient.phone = visit.phone || recipient.phone;
+    }
+    recipients.set(key, recipient);
+  }
+
+  return [...recipients.values()]
+    .filter((recipient) => recipient.lastVisit && recipient.phone)
+    .sort((first, second) =>
+      parseRecordDate(first.lastVisit).getTime() - parseRecordDate(second.lastVisit).getTime(),
+    );
 }

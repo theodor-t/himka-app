@@ -240,23 +240,17 @@ textarea:focus {
 }
 
 .app-refresh {
+  width: 48px;
   min-width: 48px;
   min-height: 48px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
   color: var(--muted);
-  padding: 0 12px;
-}
-
-.app-refresh span {
-  font-size: 10px;
-  font-weight: 700;
-  white-space: nowrap;
+  padding: 0;
 }
 
 .app-refresh svg {
@@ -412,6 +406,35 @@ textarea:focus {
   gap: 10px;
 }
 
+.order-details {
+  min-width: 0;
+}
+
+.order-contact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.order-call {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
 .card-main h3,
 .customer-card h3,
 .stock-card h3 {
@@ -503,6 +526,38 @@ textarea:focus {
   color: var(--text);
 }
 
+.order-segments {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.order-segments button {
+  font-size: 10px;
+}
+
+.order-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.order-filter-field,
+.reminder-compose label,
+.reminder-inline-fields label {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.order-filter-field input,
+.order-filter-field select {
+  min-width: 138px;
+  min-height: 54px;
+}
+
 .search {
   min-height: 54px;
   display: grid;
@@ -523,6 +578,123 @@ textarea:focus {
   border: 0;
   background: transparent;
   padding: 8px;
+}
+
+.reminder-compose {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.reminder-inline-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.reminder-template-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.reminder-template-actions .secondary-button {
+  padding: 0 12px;
+}
+
+.reminder-preview {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.reminder-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reminder-preview-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.reminder-preview-message {
+  min-height: 80px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reminder-channel-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.reminder-channel {
+  min-width: 0;
+  min-height: 48px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--accent-bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.reminder-channel:disabled {
+  opacity: 0.45;
+}
+
+.reminder-hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.reminder-variable-list {
+  display: grid;
+  gap: 8px;
+}
+
+.reminder-variable-list > small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.reminder-variable-list > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reminder-variable-list button {
+  min-height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.reminder-template-form {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 20px);
 }
 
 .customer-card {
@@ -697,6 +869,21 @@ textarea:focus {
 .window-list {
   display: grid;
   gap: 6px;
+}
+
+@media (max-width: 699px) {
+  .order-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .order-filters > .search {
+    grid-column: 1 / -1;
+  }
+
+  .order-filter-field input,
+  .order-filter-field select {
+    min-width: 0;
+  }
 }
 
 .window-card {
@@ -1070,7 +1257,7 @@ textarea:focus {
   z-index: 20;
   height: 68px;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 2px;
   padding: 6px;
   border: 1px solid var(--border);
@@ -1125,6 +1312,11 @@ textarea:focus {
 .dock-videos {
   border-radius: 3px 8px 3px 8px;
   transform: rotate(-8deg) scale(0.9);
+}
+
+.dock-reminders {
+  border-radius: 50% 50% 4px 4px;
+  border-bottom-width: 3px;
 }
 
 .modal-backdrop {
@@ -1376,15 +1568,6 @@ textarea:focus {
     display: none;
   }
 
-  .app-refresh {
-    width: 48px;
-    padding: 0;
-  }
-
-  .app-refresh span {
-    display: none;
-  }
-
   .customer-toolbar {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1408,6 +1591,18 @@ textarea:focus {
 
   .segments button {
     font-size: 10px;
+  }
+
+  .order-segments button {
+    font-size: 9px;
+  }
+
+  .reminder-inline-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .reminder-channel-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .form-grid {

@@ -5,10 +5,19 @@ import { apiDelete, apiGet, apiPost } from "./lib/api-client.mjs";
 import { amountToCents, centsToAmount, dateTimeText, localDateTimeValue, money, parseDate } from "./lib/format.mjs";
 import { buildDeleteOrderOperations, buildOrderOperations } from "./lib/order-operations.mjs";
 import { roleCanWriteCollection } from "./lib/access-control.mjs";
+import {
+  buildWinbackRecipients,
+  normalizePhoneForMessaging,
+  REMINDER_TEMPLATE_DEFAULTS,
+  REMINDER_VARIABLES,
+  reminderChannelLinks,
+  renderReminderTemplate,
+} from "./lib/messages.mjs";
 
 const TABS = [
   ["today", "Сегодня"],
   ["orders", "Заказы"],
+  ["reminders", "Напоминания", "Напом."],
   ["customers", "Клиенты"],
   ["stock", "Склад"],
   ["finance", "Финансы"],
@@ -19,7 +28,22 @@ const ORDER_TABS = [
   ["work", "В работе"],
   ["done", "Готово"],
   ["debts", "Долги"],
+  ["cancelled", "Отменены"],
 ];
+const ORDER_STATUS_OPTIONS = [
+  "В ожидании",
+  "В работе",
+  "Готово",
+  "Выдан",
+  "Отменен",
+  "Не пришел",
+];
+
+function orderStatusOptions(status) {
+  return status && !ORDER_STATUS_OPTIONS.includes(status)
+    ? [status, ...ORDER_STATUS_OPTIONS]
+    : ORDER_STATUS_OPTIONS;
+}
 
 const newId = () =>
   globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -27,6 +51,13 @@ const newId = () =>
 function sameDay(dateValue, date = new Date()) {
   const item = parseDate(dateValue);
   return item && item.toDateString() === date.toDateString();
+}
+
+function localDateKey(dateValue) {
+  const date = parseDate(dateValue);
+  if (!date) return "";
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 async function copyText(text) {
@@ -40,8 +71,13 @@ async function copyText(text) {
   input.style.opacity = "0";
   document.body.appendChild(input);
   input.select();
-  document.execCommand("copy");
-  input.remove();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } finally {
+    input.remove();
+  }
+  if (!copied) throw new Error("Не удалось скопировать текст");
 }
 
 function isDone(status) {
@@ -208,7 +244,10 @@ export default function Home() {
   };
 
   const remove = async (collection, item) => {
-    if (!window.confirm("Удалить запись?")) return false;
+    const confirmation = collection === "clients"
+      ? "Удалить заказ окончательно? Связанные оплаты и долги будут аннулированы, списанные расходники возвращены. Для сохранения истории используйте статус отмены."
+      : "Удалить запись?";
+    if (!window.confirm(confirmation)) return false;
     setSaving(true);
     setSyncStatus("saving");
     setBusyLabel("Удаляю запись...");
@@ -282,6 +321,13 @@ export default function Home() {
     }
   };
 
+  const changeOrderStatus = (item, status) => {
+    const paid = (db.incomes || [])
+      .filter((income) => String(income.orderId || income.clientId || "") === String(item.id) && income.voided !== true)
+      .reduce((sum, income) => sum + amountToCents(income.amount), 0);
+    saveOrder({ ...item, status, paidAmount: centsToAmount(paid) }, item);
+  };
+
   const resolveConflictReload = async () => {
     setConflict(null);
     await load(true);
@@ -340,7 +386,8 @@ export default function Home() {
   }
   if (!db) return <main className="loading-screen"><AppLoader /></main>;
 
-  const appointments = (db.clients || []).filter((item) => !["Отменен", "Не пришел"].includes(item.status));
+  const allOrders = db.clients || [];
+  const appointments = allOrders.filter((item) => !["Отменен", "Не пришел"].includes(item.status));
 
   return (
     <main className="app-shell">
@@ -368,7 +415,6 @@ export default function Home() {
               <path d="M4 13a8.1 8.1 0 0 0 14.9 3L21 13" />
               <path d="M21 20v-7h-7" />
             </svg>
-            <span>Перезагрузить</span>
           </button>
           <button className="avatar-button" type="button" onClick={logout} title="Выйти">{auth.user.slice(0, 1)}</button>
         </div>
@@ -388,7 +434,7 @@ export default function Home() {
             appointments={appointments}
             saving={saving}
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
-            changeStatus={(item, status) => upsert("clients", { ...item, status }, item)}
+            changeStatus={changeOrderStatus}
             upsert={(item) => upsert("windows", item, item)}
             remove={(item) => remove("windows", item)}
           />
@@ -396,19 +442,23 @@ export default function Home() {
         {tab === "orders" && (
           <Orders
             db={db}
+            allOrders={allOrders}
             appointments={appointments}
             orderTab={orderTab}
             setOrderTab={setOrderTab}
             saving={saving}
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
-            changeStatus={(item, status) => {
-              const paid = (db.incomes || [])
-                .filter((income) => String(income.orderId || income.clientId || "") === String(item.id) && income.voided !== true)
-                .reduce((sum, income) => sum + amountToCents(income.amount), 0);
-              saveOrder({ ...item, status, paidAmount: centsToAmount(paid) }, item);
-            }}
+            changeStatus={changeOrderStatus}
             markDebtPaid={markDebtPaid}
             remove={(item) => remove("clients", item)}
+          />
+        )}
+        {tab === "reminders" && (
+          <Reminders
+            db={db}
+            saving={saving}
+            canManageTemplates={roleCanWriteCollection(auth.role, "messageTemplates")}
+            upsert={(item, expected) => upsert("messageTemplates", item, expected)}
           />
         )}
         {tab === "customers" && (
@@ -446,7 +496,7 @@ export default function Home() {
         )}
       </section>
 
-      {tab !== "finance" && tab !== "stock" && tab !== "videos" && (
+      {tab !== "finance" && tab !== "stock" && tab !== "videos" && tab !== "reminders" && (
         <button className="floating-add" type="button" onClick={() => { setEditing(null); setFormOpen(true); }} aria-label="Новая запись">
           <span>+</span>
           Запись
@@ -454,10 +504,10 @@ export default function Home() {
       )}
 
       <nav className="dock" aria-label="Основная навигация">
-        {TABS.map(([id, label]) => (
+        {TABS.map(([id, label, shortLabel = label]) => (
           <button key={id} type="button" className={tab === id ? "active" : ""} onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined}>
             <span className={`dock-icon dock-${id}`} />
-            <small>{label}</small>
+            <small>{shortLabel}</small>
           </button>
         ))}
       </nav>
@@ -598,9 +648,10 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
           <article className="order-card" key={item.id} onClick={() => openForm(item)}>
             <div className="card-main">
               <StatusDot status={item.status} />
-              <div>
+              <div className="order-details">
                 <h3>{item.car || "Автомобиль"}</h3>
                 <p>{item.service || "Услуга не указана"} · {parseDate(item.datetime)?.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) || "—"}</p>
+                <OrderPhone phone={item.phone} car={item.car} />
               </div>
             </div>
             <div className="card-side">
@@ -613,12 +664,7 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
                 onClick={(event) => event.stopPropagation()}
                 onChange={(event) => changeStatus(item, event.target.value)}
               >
-                {item.status && !["В ожидании", "В работе", "Готово"].includes(item.status) && (
-                  <option>{item.status}</option>
-                )}
-                <option>В ожидании</option>
-                <option>В работе</option>
-                <option>Готово</option>
+                {orderStatusOptions(item.status).map((status) => <option key={status}>{status}</option>)}
               </select>
             </div>
           </article>
@@ -647,35 +693,128 @@ function StatusDot({ status }) {
   return <span className={`status-dot ${type}`} />;
 }
 
-function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatus, remove, markDebtPaid, saving }) {
+function OrderPhone({ phone, car }) {
+  if (!phone) return null;
+  const digits = normalizePhoneForMessaging(phone);
+  return (
+    <div className="order-contact">
+      <span>{phone}</span>
+      {digits && (
+        <a
+          className="order-call"
+          href={`tel:+${digits}`}
+          aria-label={`Позвонить клиенту ${car || ""} ${phone}`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <span aria-hidden="true">☎</span>
+          Позвонить
+        </a>
+      )}
+    </div>
+  );
+}
+
+function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, changeStatus, remove, markDebtPaid, saving }) {
+  const [searchText, setSearchText] = useState("");
+  const [filterDate, setFilterDate] = useState("");
+  const [sortOrder, setSortOrder] = useState("asc");
+
   const rows = useMemo(() => {
-    if (orderTab === "today") return appointments.filter((item) => sameDay(item.datetime));
-    if (orderTab === "work") return appointments.filter((item) => isWork(item.status));
-    if (orderTab === "done") return appointments.filter((item) => isDone(item.status));
-    return (db.debts || []).filter((item) => !item.paid && item.voided !== true).map((debt) =>
-      ({
-        ...debt,
-        car: appointments.find((item) =>
-          String(item.id) === String(debt.orderId || debt.clientId),
-        )?.car || "Клиент",
-      }));
-  }, [appointments, db.debts, orderTab]);
+    let sourceRows;
+    if (orderTab === "today") {
+      sourceRows = appointments.filter((item) => sameDay(item.datetime));
+    } else if (orderTab === "work") {
+      sourceRows = appointments.filter((item) => isWork(item.status));
+    } else if (orderTab === "done") {
+      sourceRows = appointments.filter((item) => isDone(item.status));
+    } else if (orderTab === "cancelled") {
+      sourceRows = allOrders.filter((item) => ["Отменен", "Не пришел"].includes(item.status));
+    } else {
+      sourceRows = (db.debts || [])
+        .filter((item) => !item.paid && item.voided !== true)
+        .map((debt) => {
+          const linkedOrder = allOrders.find((item) =>
+            String(item.id) === String(debt.orderId || debt.clientId),
+          ) || null;
+          return {
+            ...debt,
+            car: linkedOrder?.car || "Клиент",
+            phone: linkedOrder?.phone || "",
+            service: linkedOrder?.service || "",
+            datetime: linkedOrder?.datetime || "",
+            linkedOrder,
+          };
+        });
+    }
+
+    const normalizedSearch = searchText.trim().toLocaleLowerCase("ru");
+    const filteredRows = sourceRows.filter((item) => {
+      const matchesSearch = !normalizedSearch || [
+        item.car,
+        item.phone,
+        item.service,
+        item.comment,
+      ].some((value) => String(value || "").toLocaleLowerCase("ru").includes(normalizedSearch));
+      const rowDate = orderTab === "debts" ? item.date : item.datetime || item.date;
+      return matchesSearch && (!filterDate || localDateKey(rowDate) === filterDate);
+    });
+
+    const direction = sortOrder === "asc" ? 1 : -1;
+    return filteredRows.sort((first, second) => {
+      const firstDate = parseDate(orderTab === "debts" ? first.date : first.datetime)?.getTime() || 0;
+      const secondDate = parseDate(orderTab === "debts" ? second.date : second.datetime)?.getTime() || 0;
+      return (firstDate - secondDate) * direction;
+    });
+  }, [allOrders, appointments, db.debts, filterDate, orderTab, searchText, sortOrder]);
 
   return (
     <>
-      <div className="segments">
+      <div className="segments order-segments">
         {ORDER_TABS.map(([id, label]) => (
           <button key={id} type="button" className={orderTab === id ? "active" : ""} onClick={() => setOrderTab(id)}>{label}</button>
         ))}
       </div>
+      <div className="order-filters">
+        <label className="search">
+          <span className="search-icon" aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            aria-label="Поиск заказов"
+            placeholder="Автомобиль, телефон, услуга"
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+          />
+        </label>
+        <label className="order-filter-field">
+          <span>Дата</span>
+          <input type="date" aria-label="Фильтр заказов по дате" value={filterDate} onChange={(event) => setFilterDate(event.target.value)} />
+        </label>
+        <label className="order-filter-field">
+          <span>Порядок</span>
+          <select aria-label="Порядок сортировки" value={sortOrder} onChange={(event) => setSortOrder(event.target.value)}>
+            <option value="asc">Сначала ранние</option>
+            <option value="desc">Сначала поздние</option>
+          </select>
+        </label>
+      </div>
       <div className="card-list">
         {rows.map((item) => (
           <article className="order-card" key={item.id}>
-            <div className="card-main" onClick={() => openForm(item)}>
+            <div
+              className="card-main"
+              onClick={() => orderTab === "debts"
+                ? item.linkedOrder && openForm(item.linkedOrder)
+                : openForm(item)}
+            >
               <StatusDot status={item.status} />
-              <div>
+              <div className="order-details">
                 <h3>{item.car || "Клиент"}</h3>
-                <p>{item.service || item.comment || "Долг"} · {parseDate(item.datetime)?.toLocaleDateString("ru-RU") || ""}</p>
+                <p>
+                  {item.service || item.comment || (orderTab === "debts" ? "Долг" : "Услуга не указана")}
+                  {" · "}
+                  {dateTimeText(item.datetime || item.date)}
+                </p>
+                <OrderPhone phone={item.phone} car={item.car} />
               </div>
             </div>
             <div className="card-side">
@@ -685,9 +824,7 @@ function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatu
                 : (
                     <>
                       <select className="status-select" disabled={saving} value={item.status || "В ожидании"} onChange={(event) => changeStatus(item, event.target.value)}>
-                        <option>В ожидании</option>
-                        <option>В работе</option>
-                        <option>Готово</option>
+                        {orderStatusOptions(item.status).map((status) => <option key={status}>{status}</option>)}
                       </select>
                       <button type="button" className="order-delete" disabled={saving} onClick={() => remove(item)}>Удалить</button>
                     </>
@@ -695,8 +832,355 @@ function Orders({ db, appointments, orderTab, setOrderTab, openForm, changeStatu
             </div>
           </article>
         ))}
-        {!rows.length && <Empty title="Нет записей" text="В этом разделе пока ничего нет." />}
+        {!rows.length && <Empty title="Нет записей" text="Измените фильтр или выберите другой раздел." />}
       </div>
+    </>
+  );
+}
+
+function Reminders({ db, saving, canManageTemplates, upsert }) {
+  const [selectedTemplateId, setSelectedTemplateId] = useState("default-appointment-ru");
+  const [selectedRecipientId, setSelectedRecipientId] = useState("");
+  const [recipientSearch, setRecipientSearch] = useState("");
+  const [inactiveDays, setInactiveDays] = useState("60");
+  const [discount, setDiscount] = useState("10%");
+  const [templateEditorOpen, setTemplateEditorOpen] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState(null);
+  const [templateDraft, setTemplateDraft] = useState({
+    name: "",
+    kind: "appointment",
+    language: "ru",
+    body: "",
+  });
+  const [copyNotice, setCopyNotice] = useState("");
+  const [channelNotice, setChannelNotice] = useState("");
+
+  const savedTemplates = (db.messageTemplates || []).filter((item) => item.module === "reminders");
+  const savedById = new Map(savedTemplates.map((item) => [String(item.id), item]));
+  const defaultIds = new Set(REMINDER_TEMPLATE_DEFAULTS.map((item) => item.id));
+  const templates = [
+    ...REMINDER_TEMPLATE_DEFAULTS.map((item) => savedById.get(item.id) || item),
+    ...savedTemplates.filter((item) => !defaultIds.has(String(item.id))),
+  ].filter((item) => item.archived !== true);
+  const selectedTemplate = templates.find((item) => String(item.id) === selectedTemplateId) || templates[0] || null;
+
+  const customersById = new Map((db.customers || []).map((customer) => [String(customer.id), customer]));
+  const upcomingAppointments = useMemo(() => {
+    const now = Date.now();
+    return (db.clients || [])
+      .filter((item) => {
+        const date = parseDate(item.datetime);
+        return date &&
+          date.getTime() >= now &&
+          !isDone(item.status) &&
+          !["Отменен", "Не пришел"].includes(item.status);
+      })
+      .sort((first, second) =>
+        (parseDate(first.datetime)?.getTime() || 0) - (parseDate(second.datetime)?.getTime() || 0),
+      )
+      .map((item) => ({
+        ...item,
+        name: customersById.get(String(item.customerId))?.name || "",
+      }));
+  }, [db.clients, db.customers]);
+
+  const winbackRecipients = useMemo(
+    () => buildWinbackRecipients(db.customers || [], db.clients || []),
+    [db.clients, db.customers],
+  );
+  const inactiveCutoff = new Date();
+  inactiveCutoff.setDate(inactiveCutoff.getDate() - Math.max(0, Number(inactiveDays) || 0));
+  const eligibleWinbackRecipients = winbackRecipients.filter((recipient) =>
+    !Number(inactiveDays) || (parseDate(recipient.lastVisit)?.getTime() || 0) <= inactiveCutoff.getTime(),
+  );
+  const recipients = selectedTemplate?.kind === "winback"
+    ? eligibleWinbackRecipients
+    : upcomingAppointments;
+  const normalizedRecipientSearch = recipientSearch.trim().toLocaleLowerCase("ru");
+  const visibleRecipients = recipients.filter((recipient) => [
+    recipient.name,
+    recipient.car,
+    recipient.phone,
+  ].some((value) => String(value || "").toLocaleLowerCase("ru").includes(normalizedRecipientSearch)));
+  const selectedRecipient = visibleRecipients.find((item) => String(item.id) === selectedRecipientId) ||
+    visibleRecipients[0] ||
+    null;
+  const message = selectedTemplate && selectedRecipient
+    ? renderReminderTemplate(
+        selectedTemplate.body || selectedTemplate.message || "",
+        { ...selectedRecipient, discount },
+        selectedTemplate.language || "ru",
+      )
+    : "";
+  const channelLinks = selectedRecipient
+    ? reminderChannelLinks(selectedRecipient.phone, message)
+    : [];
+
+  const openNewTemplate = () => {
+    setEditingTemplate(null);
+    setTemplateDraft({ name: "", kind: "appointment", language: "ru", body: "" });
+    setTemplateEditorOpen(true);
+  };
+
+  const openEditTemplate = () => {
+    if (!selectedTemplate) return;
+    setEditingTemplate(selectedTemplate);
+    setTemplateDraft({
+      name: selectedTemplate.name || "",
+      kind: selectedTemplate.kind || "appointment",
+      language: selectedTemplate.language || "ru",
+      body: selectedTemplate.body || selectedTemplate.message || "",
+    });
+    setTemplateEditorOpen(true);
+  };
+
+  const saveTemplate = async (event) => {
+    event.preventDefault();
+    const template = {
+      ...editingTemplate,
+      id: editingTemplate?.id || newId(),
+      module: "reminders",
+      name: templateDraft.name.trim(),
+      kind: templateDraft.kind,
+      language: templateDraft.language,
+      body: templateDraft.body.trim(),
+      archived: false,
+    };
+    const saved = await upsert(template, editingTemplate);
+    if (!saved) return;
+    setSelectedTemplateId(String(template.id));
+    setTemplateEditorOpen(false);
+    setEditingTemplate(null);
+  };
+
+  const copyMessage = async () => {
+    try {
+      await copyText(message);
+      setCopyNotice("Текст скопирован");
+    } catch (error) {
+      setCopyNotice(error.message);
+    }
+    window.setTimeout(() => setCopyNotice(""), 1800);
+  };
+
+  return (
+    <>
+      <section className="section-head reminder-section-head">
+        <div>
+          <p className="eyebrow">Сообщения клиентам</p>
+          <h2>Напоминания</h2>
+        </div>
+        {canManageTemplates && (
+          <button type="button" className="text-button" disabled={saving} onClick={openNewTemplate}>
+            + Шаблон
+          </button>
+        )}
+      </section>
+      {!canManageTemplates && (
+        <p className="notice">Шаблоны может изменять администратор или менеджер.</p>
+      )}
+      <section className="reminder-compose">
+        <label>
+          Шаблон сообщения
+          <select
+            value={selectedTemplate ? String(selectedTemplate.id) : ""}
+            onChange={(event) => {
+              setSelectedTemplateId(event.target.value);
+              setRecipientSearch("");
+            }}
+          >
+            {templates.map((template) => (
+              <option key={template.id} value={template.id}>
+                {template.name} · {template.language === "ro" ? "RO" : "RU"}
+              </option>
+            ))}
+          </select>
+        </label>
+        {selectedTemplate?.kind === "winback" && (
+          <div className="reminder-inline-fields">
+            <label>
+              Не были минимум дней
+              <input
+                type="number"
+                inputMode="numeric"
+                min="1"
+                max="3650"
+                value={inactiveDays}
+                onChange={(event) => setInactiveDays(event.target.value)}
+              />
+            </label>
+            <label>
+              Скидка
+              <input value={discount} onChange={(event) => setDiscount(event.target.value)} placeholder="Например, 15%" />
+            </label>
+          </div>
+        )}
+        <label>
+          Найти получателя
+          <input
+            type="search"
+            value={recipientSearch}
+            onChange={(event) => setRecipientSearch(event.target.value)}
+            placeholder="Имя, автомобиль или телефон"
+          />
+        </label>
+        <label>
+          Получатель
+          <select
+            value={selectedRecipient ? String(selectedRecipient.id) : ""}
+            onChange={(event) => setSelectedRecipientId(event.target.value)}
+            disabled={!visibleRecipients.length}
+          >
+            {visibleRecipients.map((recipient) => {
+              const date = selectedTemplate?.kind === "winback"
+                ? recipient.lastVisit
+                : recipient.datetime;
+              const details = [
+                recipient.name || recipient.car || "Клиент",
+                recipient.name && recipient.car ? recipient.car : "",
+                recipient.phone,
+                date ? dateTimeText(date) : "",
+              ].filter(Boolean).join(" · ");
+              return <option key={recipient.id} value={recipient.id}>{details}</option>;
+            })}
+          </select>
+          {!visibleRecipients.length && (
+            <small className="reminder-hint">
+              {selectedTemplate?.kind === "winback"
+                ? "Нет завершённых заказов, подходящих под этот срок."
+                : "Нет будущих записей с подходящим статусом."}
+            </small>
+          )}
+        </label>
+        {selectedTemplate && canManageTemplates && (
+          <div className="reminder-template-actions">
+            <button type="button" className="secondary-button" disabled={saving} onClick={openEditTemplate}>
+              Изменить шаблон
+            </button>
+          </div>
+        )}
+      </section>
+      <section className="reminder-preview">
+        <div className="reminder-preview-head">
+          <div>
+            <p className="eyebrow">Предпросмотр</p>
+            <h3>{selectedTemplate?.name || "Сообщение"}</h3>
+          </div>
+          <button type="button" className="text-button" disabled={!message} onClick={copyMessage}>
+            {copyNotice || "Копировать"}
+          </button>
+        </div>
+        <p className="reminder-preview-message">
+          {message || "Выберите подходящего получателя, чтобы подготовить сообщение."}
+        </p>
+        {selectedRecipient && !normalizePhoneForMessaging(selectedRecipient.phone) && (
+          <p className="notice error">У получателя нет корректного номера телефона.</p>
+        )}
+        <div className="reminder-channel-list">
+          {channelLinks.map((channel) => channel.href ? (
+            <a
+              key={channel.id}
+              className="reminder-channel"
+              href={channel.href}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => {
+                setChannelNotice("");
+                if (channel.copyBeforeOpen) {
+                  void copyText(message)
+                    .then(() => setChannelNotice("Текст скопирован — вставьте его в Viber."))
+                    .catch((error) => setChannelNotice(error.message));
+                }
+              }}
+            >
+              {channel.label}
+            </a>
+          ) : (
+            <button key={channel.id} type="button" className="reminder-channel" disabled>
+              {channel.label}
+            </button>
+          ))}
+        </div>
+        {channelNotice && <small className="reminder-hint">{channelNotice}</small>}
+        <small className="reminder-hint">
+          Откроется выбранное приложение с подготовленным сообщением. Отправку нужно подтвердить в самом приложении.
+        </small>
+      </section>
+      {templateEditorOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !saving && setTemplateEditorOpen(false)}>
+          <form className="sheet reminder-template-form" onSubmit={saveTemplate}>
+            <div className="sheet-head">
+              <div>
+                <p className="eyebrow">{editingTemplate ? "Настройка шаблона" : "Новый шаблон"}</p>
+                <h2>{editingTemplate ? "Изменить сообщение" : "Создать сообщение"}</h2>
+              </div>
+              <button type="button" disabled={saving} onClick={() => setTemplateEditorOpen(false)}>Закрыть</button>
+            </div>
+            <label>
+              Название
+              <input
+                required
+                value={templateDraft.name}
+                onChange={(event) => setTemplateDraft((current) => ({ ...current, name: event.target.value }))}
+                placeholder="Например, скидка постоянным клиентам"
+              />
+            </label>
+            <div className="reminder-inline-fields">
+              <label>
+                Для чего шаблон
+                <select
+                  value={templateDraft.kind}
+                  onChange={(event) => setTemplateDraft((current) => ({ ...current, kind: event.target.value }))}
+                >
+                  <option value="appointment">Напоминание о записи</option>
+                  <option value="winback">Возврат клиента / акция</option>
+                </select>
+              </label>
+              <label>
+                Язык
+                <select
+                  value={templateDraft.language}
+                  onChange={(event) => setTemplateDraft((current) => ({ ...current, language: event.target.value }))}
+                >
+                  <option value="ru">Русский</option>
+                  <option value="ro">Română</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              Текст сообщения
+              <textarea
+                required
+                rows="6"
+                value={templateDraft.body}
+                onChange={(event) => setTemplateDraft((current) => ({ ...current, body: event.target.value }))}
+                placeholder="Здравствуйте, {{client}}! Вы записаны {{date}} в {{time}}."
+              />
+            </label>
+            <div className="reminder-variable-list">
+              <small>Нажмите, чтобы добавить переменную в конец текста:</small>
+              <div>
+                {REMINDER_VARIABLES.map((variable) => (
+                  <button
+                    key={variable.key}
+                    type="button"
+                    title={variable.description}
+                    onClick={() => setTemplateDraft((current) => ({
+                      ...current,
+                      body: `${current.body}${current.body && !current.body.endsWith(" ") ? " " : ""}${variable.key}`,
+                    }))}
+                  >
+                    {variable.key}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button className="primary-button sticky-save" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : "Сохранить шаблон"}
+            </button>
+          </form>
+        </div>
+      )}
     </>
   );
 }
@@ -1304,7 +1788,12 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
           </label>
           <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(initial.datetime || new Date())} required /></label>
           <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={initial.servicePrice || ""} /></label>
-          <label>Статус заказа<select name="status" defaultValue={initial.status || "В ожидании"}><option>В ожидании</option><option>В работе</option><option>Готово</option></select></label>
+          <label>
+            Статус заказа
+            <select name="status" defaultValue={initial.status || "В ожидании"}>
+              {orderStatusOptions(initial.status).map((status) => <option key={status}>{status}</option>)}
+            </select>
+          </label>
         </div>
         <button className="secondary-button" type="button" onClick={() => { setEditingService(null); setServiceDraft({ name: "", price: "", duration: 60 }); setServiceOpen((current) => !current); }}>
           {serviceOpen ? "Скрыть управление услугами" : "Управление услугами"}

@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   appointmentReminderMessage,
+  buildWinbackRecipients,
   normalizePhoneForMessaging,
   reminderChannelLinks,
+  renderReminderTemplate,
 } from "../app/lib/messages.mjs";
 
 const appointment = {
@@ -59,4 +61,64 @@ test("custom reminders replace documented variables and leave unknown tokens vis
     "{{client}}|{{phone}}|{{service}}|{{date}}|{{time}}|{{price}}|{{business}}|{{unknown}}",
   );
   assert.match(message, /^BMW X5\|\+37369123456\|Химчистка\|12 октября 2026 г\.\|14:30\|1\s?500 MDL\|ANGEL DETAILING\|\{\{unknown\}\}$/);
+});
+
+test("custom campaign templates render customer, last visit, and discount variables", () => {
+  const message = renderReminderTemplate(
+    "{{name}}|{{vehicle}}|{{last_visit}}|{{discount}}",
+    {
+      name: "Алина",
+      car: "BMW X5",
+      lastVisit: "2025-08-04T10:00:00",
+      discount: "15%",
+    },
+    "ru",
+  );
+
+  assert.equal(message, "Алина|BMW X5|4 августа 2025 г.|15%");
+});
+
+test("winback recipients use each customer's latest completed past visit", () => {
+  const recipients = buildWinbackRecipients(
+    [{ id: "customer-1", name: "Алина", phone: "+37369123456" }],
+    [
+      {
+        id: "visit-old",
+        customerId: "customer-1",
+        car: "BMW X5",
+        phone: "+37369123456",
+        datetime: "2025-02-01T10:00:00",
+        status: "Готово",
+      },
+      {
+        id: "visit-new",
+        customerId: "customer-1",
+        car: "BMW X5",
+        phone: "+37369123456",
+        datetime: "2025-04-01T10:00:00",
+        status: "Выдан",
+      },
+      {
+        id: "visit-cancelled",
+        customerId: "customer-1",
+        phone: "+37369123456",
+        datetime: "2025-05-01T10:00:00",
+        status: "Отменен",
+      },
+      {
+        id: "visit-future",
+        customerId: "customer-1",
+        phone: "+37369123456",
+        datetime: "2027-05-01T10:00:00",
+        status: "Готово",
+      },
+    ],
+    new Date("2026-01-01T12:00:00"),
+  );
+
+  assert.equal(recipients.length, 1);
+  assert.equal(recipients[0].id, "customer:customer-1");
+  assert.equal(recipients[0].name, "Алина");
+  assert.equal(recipients[0].car, "BMW X5");
+  assert.equal(recipients[0].lastVisit, "2025-04-01T10:00:00");
 });

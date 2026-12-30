@@ -166,6 +166,12 @@ export default function Home() {
       if (!quiet) setNotice("");
       return true;
     } catch (error) {
+      if (error.status === 401) {
+        setDb(null);
+        setAuth({ checked: true, user: null, role: null });
+        setNotice("");
+        return false;
+      }
       setSyncStatus("error");
       setNotice(error.message);
       return false;
@@ -553,7 +559,20 @@ export default function Home() {
       </main>
     );
   }
-  if (!db) return <main className="loading-screen"><AppLoader /></main>;
+  if (!db) {
+    if (syncStatus !== "error") return <main className="loading-screen"><AppLoader /></main>;
+    return (
+      <main className="loading-screen">
+        <section className="initial-load-error" role="alert">
+          <strong>Не удалось загрузить данные</strong>
+          <p>{notice || "Проверьте подключение и попробуйте ещё раз."}</p>
+          <button className="primary-button" type="button" onClick={() => load()}>
+            Повторить
+          </button>
+        </section>
+      </main>
+    );
+  }
 
   const customersById = new Map((db.customers || []).map((customer) => [String(customer.id), customer]));
   const customersByPhone = new Map((db.customers || [])

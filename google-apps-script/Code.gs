@@ -955,8 +955,6 @@ const AUDIT_FIELD_LABELS = {
   qty: "количество",
   minQty: "минимальный остаток",
   unitCost: "закупочная цена",
-  stockUsage: "списание расходников",
-  stockUsageTracked: "учёт расходников",
   makeModel: "модель автомобиля",
   plate: "номер автомобиля",
   readBy: "прочтение",

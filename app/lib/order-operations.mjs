@@ -1,6 +1,5 @@
 import { amountToCents, centsToAmount, parseRecordDate } from "./finance.mjs";
-
-const isDone = (status) => ["Выполнено", "Готов", "Готово", "Выдан"].includes(status);
+import { buildCustomerVisitOperations } from "./customer-operations.mjs";
 
 function expected(existing) {
   return {
@@ -9,18 +8,11 @@ function expected(existing) {
   };
 }
 
-function cleanQuantity(value, label) {
-  const quantity = Number(value ?? 0);
-  if (!Number.isSafeInteger(quantity) || quantity < 0) {
-    throw new Error(`Некорректное количество расходника: ${label}`);
-  }
-  return quantity;
-}
-
 const newId = () =>
   globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 export function buildOrderOperations({ item, editing, database, now = new Date() }) {
+  const customerLink = buildCustomerVisitOperations({ item, database, now });
   const totalCents = amountToCents(item.servicePrice);
   const paidCents = amountToCents(item.paidAmount);
   const priorPayments = (database.incomes || []).filter((income) =>
@@ -31,12 +23,15 @@ export function buildOrderOperations({ item, editing, database, now = new Date()
     throw new Error("Оплаченная сумма не может быть больше стоимости заказа.");
   }
 
+  const order = { ...customerLink.item };
+  delete order.stockUsage;
+  delete order.stockUsageTracked;
   const operations = [{
     collection: "clients",
     id: String(item.id),
-    item,
+    item: order,
     ...expected(editing),
-  }];
+  }, ...customerLink.operations];
   if (item.paymentExcluded !== true) {
     const paymentDelta = paidCents - recordedCents;
     if (paymentDelta !== 0) {
@@ -93,37 +88,6 @@ export function buildOrderOperations({ item, editing, database, now = new Date()
     }
   }
 
-  const oldUsage = new Map(
-    (editing && isDone(editing.status) ? editing.stockUsage || [] : [])
-      .map((row) => [String(row.id), cleanQuantity(row.qty, row.name || row.id)]),
-  );
-  const newUsage = new Map(
-    (isDone(item.status) ? item.stockUsage || [] : [])
-      .map((row) => [String(row.id), cleanQuantity(row.qty, row.name || row.id)]),
-  );
-  const warehouse = database.warehouse || [];
-  for (const stockId of new Set([...oldUsage.keys(), ...newUsage.keys()])) {
-    const stock = warehouse.find((row) => String(row.id) === stockId);
-    if (!stock) {
-      if ((newUsage.get(stockId) || 0) > (oldUsage.get(stockId) || 0)) {
-        throw new Error("Расходник из заказа больше не найден на складе. Обновите заказ.");
-      }
-      continue;
-    }
-    const current = cleanQuantity(stock.qty, stock.name || stock.id);
-    const delta = (newUsage.get(stockId) || 0) - (oldUsage.get(stockId) || 0);
-    if (delta > current) {
-      throw new Error(`Недостаточно остатка «${stock.name}»: доступно ${current}.`);
-    }
-    if (!delta) continue;
-    operations.push({
-      collection: "warehouse",
-      id: String(stock.id),
-      item: { ...stock, qty: current - delta },
-      ...expected(stock),
-    });
-  }
-
   if (!editing && item.windowId) {
     const window = (database.windows || []).find((row) => String(row.id) === String(item.windowId));
     const windowTime = parseRecordDate(window?.datetime)?.getTime();
@@ -177,20 +141,6 @@ export function buildDeleteOrderOperations({ order, database }) {
       item: { ...debt, amount: 0, paid: true, voided: true },
       ...expected(debt),
     });
-  }
-  if (isDone(order.status)) {
-    for (const usage of order.stockUsage || []) {
-      const stock = (database.warehouse || []).find((row) => String(row.id) === String(usage.id));
-      if (!stock) continue;
-      const current = cleanQuantity(stock.qty, stock.name || stock.id);
-      const quantity = cleanQuantity(usage.qty, usage.name || usage.id);
-      operations.push({
-        collection: "warehouse",
-        id: String(stock.id),
-        item: { ...stock, qty: current + quantity },
-        ...expected(stock),
-      });
-    }
   }
   return operations;
 }

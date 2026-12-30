@@ -54,6 +54,19 @@ test("database snapshot audit captures additions, edits and deletions", () => {
   assert.equal(events.length, 3);
 });
 
+test("removing legacy stock links from an order does not expose stock in the audit log", () => {
+  const events = createAuditEventsForSnapshot({
+    current: { clients: [{ id: "visit-1", stockUsage: [{ id: "soap", qty: 1 }] }] },
+    next: { clients: [{ id: "visit-1" }] },
+    actor: "TUDOR",
+    actorRole: "admin",
+    createId: () => "audit-1",
+    createdAt: "2026-06-01T08:00:00.000Z",
+  });
+
+  assert.deepEqual(events, []);
+});
+
 test("audit events are prepended without discarding previous history", () => {
   const previous = { id: "audit-old" };
   const next = { id: "audit-new" };

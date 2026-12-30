@@ -5,7 +5,7 @@ import {
   buildOrderOperations,
 } from "../app/lib/order-operations.mjs";
 
-test("saving a completed booking atomically links payment, remaining debt, stock and booked window", () => {
+test("saving a completed booking links payment and debt without touching warehouse stock", () => {
   const order = {
     id: "visit-1",
     servicePrice: 100,
@@ -34,7 +34,9 @@ test("saving a completed booking atomically links payment, remaining debt, stock
     "2026-06-01T08:00:00.000Z",
   );
   assert.equal(operations.find((row) => row.collection === "debts").item.amount, 60);
-  assert.equal(operations.find((row) => row.collection === "warehouse").item.qty, 1);
+  assert.equal(operations.some((row) => row.collection === "warehouse"), false);
+  assert.equal(operations.find((row) => row.collection === "clients").item.stockUsage, undefined);
+  assert.equal(operations.find((row) => row.collection === "clients").item.stockUsageTracked, undefined);
   assert.equal(operations.find((row) => row.collection === "windows").mode, "delete");
 });
 
@@ -73,6 +75,32 @@ test("reset historical orders do not recreate payments or debts when edited", ()
   assert.equal(operations[0].collection, "clients");
 });
 
+test("new bookings save the customer name and link a separate vehicle record", () => {
+  const operations = buildOrderOperations({
+    item: {
+      id: "visit-customer",
+      customerName: "Мария",
+      phone: "069 123 456",
+      car: "BMW X5",
+      servicePrice: 100,
+      paidAmount: 0,
+      status: "В ожидании",
+    },
+    database: { customers: [], vehicles: [], incomes: [], debts: [], windows: [] },
+    now: new Date("2026-12-30T13:00:00.000Z"),
+  });
+  const savedVisit = operations.find((row) => row.collection === "clients").item;
+  const savedCustomer = operations.find((row) => row.collection === "customers").item;
+  const savedVehicle = operations.find((row) => row.collection === "vehicles").item;
+
+  assert.equal(savedCustomer.name, "Мария");
+  assert.equal(savedCustomer.phone, "069 123 456");
+  assert.equal(savedVisit.customerId, savedCustomer.id);
+  assert.equal(savedVisit.customerName, "Мария");
+  assert.equal(savedVisit.vehicleId, savedVehicle.id);
+  assert.equal(savedVehicle.makeModel, "BMW X5");
+});
+
 test("editing changes only the payment delta and reuses the existing debt record", () => {
   const existing = { id: "visit-2", revision: 4, updatedAt: "old", status: "В ожидании" };
   const debt = { id: "debt-2", clientId: "visit-2", orderId: "visit-2", amount: 50, revision: 3 };
@@ -97,8 +125,8 @@ test("editing changes only the payment delta and reuses the existing debt record
   assert.equal(operations.some((row) => row.collection === "warehouse"), false);
 });
 
-test("insufficient inventory rejects the order plan before it can be saved", () => {
-  assert.throws(() => buildOrderOperations({
+test("legacy stock usage never validates or changes warehouse inventory", () => {
+  const operations = buildOrderOperations({
     item: {
       id: "visit-3",
       servicePrice: 10,
@@ -112,10 +140,13 @@ test("insufficient inventory rejects the order plan before it can be saved", () 
       warehouse: [{ id: "soap", name: "Шампунь", qty: 1 }],
       windows: [],
     },
-  }), /Недостаточно остатка/);
+  });
+
+  assert.equal(operations.some((row) => row.collection === "warehouse"), false);
+  assert.equal(operations.find((row) => row.collection === "clients").item.stockUsage, undefined);
 });
 
-test("deleting an order voids linked ledger records and returns its completed stock", () => {
+test("deleting an order voids linked ledger records without changing warehouse stock", () => {
   const order = {
     id: "visit-4",
     status: "Готово",
@@ -134,5 +165,5 @@ test("deleting an order voids linked ledger records and returns its completed st
   assert.equal(operations.find((row) => row.collection === "clients").mode, "delete");
   assert.equal(operations.find((row) => row.collection === "incomes").item.voided, true);
   assert.equal(operations.find((row) => row.collection === "debts").item.voided, true);
-  assert.equal(operations.find((row) => row.collection === "warehouse").item.qty, 3);
+  assert.equal(operations.some((row) => row.collection === "warehouse"), false);
 });

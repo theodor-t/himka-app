@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   appointmentReminderMessage,
   buildWinbackRecipients,
+  getReminderTemplates,
   normalizePhoneForMessaging,
+  REMINDER_TEMPLATE_DEFAULTS,
   reminderChannelLinks,
   renderReminderTemplate,
 } from "../app/lib/messages.mjs";
@@ -76,6 +78,21 @@ test("custom campaign templates render customer, last visit, and discount variab
   );
 
   assert.equal(message, "Алина|BMW X5|4 августа 2025 г.|15%");
+});
+
+test("reminder templates include legacy saved entries and keep default appointment templates visible", () => {
+  const templates = getReminderTemplates([
+    { id: "custom-appointment", name: "Своя запись", body: "Текст", module: null },
+    { id: "default-appointment-ru", archived: true },
+  ]);
+
+  assert.ok(templates.some((item) => item.id === "custom-appointment"));
+  assert.ok(templates.some((item) => item.id === "default-appointment-ru"));
+  assert.ok(templates.some((item) => item.id === "default-appointment-ro"));
+  assert.equal(
+    getReminderTemplates([], "appointment").length,
+    REMINDER_TEMPLATE_DEFAULTS.filter((item) => item.kind === "appointment").length,
+  );
 });
 
 test("winback recipients use each customer's latest completed past visit", () => {

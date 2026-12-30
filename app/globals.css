@@ -8,6 +8,9 @@
   --accent: #aab9c8;
   --accent-bg: #26313b;
   --border: #292e35;
+  --border-strong: #3a424b;
+  --radius-panel: 16px;
+  --radius-control: 12px;
   --danger: #d4a1a1;
 }
 
@@ -40,6 +43,26 @@ select {
 
 button {
   color: inherit;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 160ms ease;
+}
+
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:not(:disabled):hover {
+  border-color: var(--border-strong);
+}
+
+button:not(:disabled):active {
+  transform: scale(0.99);
 }
 
 .auth-screen,
@@ -61,6 +84,17 @@ button {
   display: grid;
   justify-items: center;
   gap: 10px;
+}
+
+.stock-help {
+  margin: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .app-loader strong {
@@ -230,6 +264,7 @@ input:focus,
 select:focus,
 textarea:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px #aab9c81a;
 }
 
 .primary-button,
@@ -638,9 +673,13 @@ textarea:focus {
 
 .order-filters {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
   align-items: start;
   gap: 8px;
+}
+
+.order-filters > .search {
+  grid-column: 1 / -1;
 }
 
 .order-filter-field,
@@ -656,7 +695,8 @@ textarea:focus {
 
 .order-filter-field input,
 .order-filter-field select {
-  min-width: 138px;
+  width: 100%;
+  min-width: 0;
   min-height: 54px;
 }
 
@@ -664,6 +704,7 @@ textarea:focus {
   position: relative;
   min-width: 0;
   min-height: 54px;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -678,6 +719,8 @@ textarea:focus {
 }
 
 .order-date-control > span {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   color: var(--muted);
   text-overflow: ellipsis;
@@ -740,6 +783,140 @@ textarea:focus {
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
+}
+
+.reminder-guide,
+.reminder-library {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.reminder-guide summary {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.reminder-guide ol,
+.reminder-guide p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.reminder-guide ol {
+  display: grid;
+  gap: 6px;
+  padding-left: 20px;
+}
+
+.reminder-guide-note {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.reminder-guide-note p {
+  margin: 0;
+}
+
+.reminder-guide-note button {
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+}
+
+.reminder-library-heading,
+.reminder-template-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reminder-library-heading h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.reminder-library-heading > small {
+  min-width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.reminder-template-list {
+  display: grid;
+  gap: 8px;
+}
+
+.reminder-template-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.reminder-template-card.active {
+  border-color: #536171;
+  background: var(--accent-bg);
+}
+
+.reminder-template-card-heading > button:first-child {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.reminder-template-card-heading strong {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.reminder-template-card-heading small,
+.reminder-template-card details,
+.reminder-template-card details p {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.reminder-template-card details p {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reminder-template-card .text-button {
+  min-height: 40px;
 }
 
 .reminder-inline-fields {
@@ -959,14 +1136,8 @@ textarea:focus {
   text-align: right;
 }
 
-.customer-card > .order-contact,
-.customer-details {
+.customer-card > .order-contact {
   grid-column: 1 / -1;
-}
-
-.customer-details {
-  display: grid;
-  gap: 8px;
 }
 
 .customer-phone {
@@ -1034,17 +1205,6 @@ textarea:focus {
   align-self: start;
 }
 
-.history-toggle {
-  grid-column: 1 / -1;
-  min-height: 48px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-}
-
 .customer-main {
   min-width: 0;
   display: flex;
@@ -1096,6 +1256,82 @@ textarea:focus {
   min-height: 48px;
   background: var(--surface-2);
   font-size: 12px;
+}
+
+.customer-dialog {
+  gap: 14px;
+}
+
+.customer-dialog-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.customer-dialog-summary > div {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.customer-dialog-summary span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.customer-dialog-summary strong {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.customer-dialog-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.customer-edit-form {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.customer-edit-form label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.customer-history-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.customer-history-heading h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.customer-history-heading small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.customer-history-heading .text-button {
+  flex: none;
+  min-height: 40px;
+  padding: 0 10px;
 }
 
 .stock-card {
@@ -1918,6 +2154,14 @@ textarea:focus {
   min-width: 0;
 }
 
+.order-form .form-grid label:nth-child(3) {
+  grid-column: auto;
+}
+
+.order-form .form-grid label:nth-child(4) {
+  grid-column: 1 / -1;
+}
+
 .form-grid label:nth-child(3),
 .form-grid label:nth-child(7),
 .order-form textarea,
@@ -1964,60 +2208,6 @@ textarea:focus {
   z-index: 2;
   min-height: 54px;
   box-shadow: 0 -8px 18px var(--surface);
-}
-
-.stock-usage {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.stock-usage legend {
-  margin-bottom: 8px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.stock-usage-row {
-  min-height: 58px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface-2);
-}
-
-.stock-usage-row > div:first-child {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.stock-usage-row small {
-  color: var(--muted);
-}
-
-.mini-stepper {
-  display: grid;
-  grid-template-columns: 44px 36px 44px;
-  align-items: center;
-  text-align: center;
-}
-
-.mini-stepper button {
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 18px;
 }
 
 .conflict-sheet {
@@ -2076,6 +2266,67 @@ textarea:focus {
   color: var(--text);
   font-size: 12px;
   font-weight: 700;
+}
+
+.record-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.record-pagination small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.record-pagination > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.record-pagination button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.record-pagination button:disabled {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.5;
+}
+
+.metric,
+.profit-card,
+.order-card,
+.customer-card,
+.stock-card,
+.section-head,
+.empty-state,
+.search,
+.segments,
+.notice,
+.windows-section,
+.reminder-compose,
+.reminder-preview,
+.reminder-guide,
+.reminder-library,
+.audit-card,
+.machine-profit-list > article,
+.operation-list > article,
+.video-description-card {
+  border-radius: var(--radius-panel);
 }
 
 @media (max-width: 390px) {
@@ -2151,8 +2402,27 @@ textarea:focus {
 
   .form-grid label,
   .form-grid label:nth-child(3),
-  .form-grid label:nth-child(7) {
+  .form-grid label:nth-child(7),
+  .order-form .form-grid label:nth-child(4) {
     grid-column: 1;
+  }
+
+  .customer-dialog-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .customer-history-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .customer-history-heading .text-button {
+    width: 100%;
+  }
+
+  .record-pagination {
+    align-items: stretch;
+    flex-direction: column;
   }
 }
 

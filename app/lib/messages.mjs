@@ -36,6 +36,32 @@ export const REMINDER_TEMPLATE_DEFAULTS = [
   },
 ];
 
+export function getReminderTemplates(savedTemplates = [], kind) {
+  const saved = Array.isArray(savedTemplates)
+    ? savedTemplates.filter((item) =>
+        item && typeof item === "object" &&
+        (item.module == null || item.module === "reminders"),
+      )
+    : [];
+  const savedById = new Map(saved.map((item) => [String(item.id), item]));
+  const defaultIds = new Set(REMINDER_TEMPLATE_DEFAULTS.map((item) => item.id));
+  const defaults = REMINDER_TEMPLATE_DEFAULTS.map((template) => {
+    const override = savedById.get(template.id);
+    return override && override.archived !== true
+      ? { ...template, ...override, module: "reminders" }
+      : template;
+  });
+  const custom = saved
+    .filter((item) => !defaultIds.has(String(item.id)) && item.archived !== true)
+    .map((item) => ({
+      ...item,
+      module: "reminders",
+      kind: item.kind === "winback" ? "winback" : "appointment",
+    }));
+  const templates = [...defaults, ...custom];
+  return kind ? templates.filter((template) => template.kind === kind) : templates;
+}
+
 export const REMINDER_VARIABLES = [
   { key: "{{client}}", description: "Имя клиента или название автомобиля" },
   { key: "{{name}}", description: "Имя клиента" },

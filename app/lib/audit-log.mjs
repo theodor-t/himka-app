@@ -1,6 +1,13 @@
 import { DATABASE_COLLECTIONS } from "./database.mjs";
 
-const AUDIT_EXCLUDED_FIELDS = new Set(["id", "revision", "createdAt", "updatedAt"]);
+const AUDIT_EXCLUDED_FIELDS = new Set([
+  "id",
+  "revision",
+  "createdAt",
+  "updatedAt",
+  "stockUsage",
+  "stockUsageTracked",
+]);
 const AUDIT_EXCLUDED_COLLECTIONS = new Set(["logs", "systemEvents"]);
 
 const COLLECTION_LABELS = {
@@ -54,8 +61,6 @@ const FIELD_LABELS = {
   qty: "количество",
   minQty: "минимальный остаток",
   unitCost: "закупочная цена",
-  stockUsage: "списание расходников",
-  stockUsageTracked: "учёт расходников",
   makeModel: "модель автомобиля",
   plate: "номер автомобиля",
   readBy: "прочтение",

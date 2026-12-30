@@ -5,18 +5,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiGet, apiPost } from "./lib/api-client.mjs";
 import { amountToCents, centsToAmount, dateTimeText, localDateTimeValue, money, parseDate } from "./lib/format.mjs";
 import { buildDeleteOrderOperations, buildOrderOperations } from "./lib/order-operations.mjs";
+import { buildCustomerProfileOperations } from "./lib/customer-operations.mjs";
+import { paginateRecords } from "./lib/pagination.mjs";
 import {
   calculateCashFlow,
   calculateNetProfitCents,
-  calculateOrderMaterialCost,
   getOrderPrice,
 } from "./lib/finance-report.mjs";
 import { buildFinanceResetOperations } from "./lib/finance-reset.mjs";
 import { ROLE_LABELS, roleCanWriteCollection } from "./lib/access-control.mjs";
 import {
   buildWinbackRecipients,
+  getReminderTemplates,
   normalizePhoneForMessaging,
-  REMINDER_TEMPLATE_DEFAULTS,
   REMINDER_VARIABLES,
   reminderChannelLinks,
   renderReminderTemplate,
@@ -104,6 +105,46 @@ function recordList(value) {
   return Array.isArray(value)
     ? value.filter((item) => item !== null && typeof item === "object" && !Array.isArray(item))
     : [];
+}
+
+function usePagination(items) {
+  const [page, setPage] = useState(1);
+  const signature = items.map((item) => String(item?.id ?? "")).join("|");
+  useEffect(() => setPage(1), [signature]);
+
+  return {
+    ...paginateRecords(items, page),
+    setPage,
+  };
+}
+
+function PaginationControls({ pagination }) {
+  if (pagination.pageCount <= 1) return null;
+  return (
+    <nav className="record-pagination" aria-label="Страницы списка">
+      <small>
+        Страница {pagination.page} из {pagination.pageCount} · {pagination.total} записей
+      </small>
+      <div>
+        <button
+          type="button"
+          aria-label="Предыдущая страница"
+          disabled={pagination.page <= 1}
+          onClick={() => pagination.setPage((current) => Math.max(1, current - 1))}
+        >
+          Назад
+        </button>
+        <button
+          type="button"
+          aria-label="Следующая страница"
+          disabled={pagination.page >= pagination.pageCount}
+          onClick={() => pagination.setPage((current) => Math.min(pagination.pageCount, current + 1))}
+        >
+          Далее
+        </button>
+      </div>
+    </nav>
+  );
 }
 
 export default function Home() {
@@ -286,9 +327,52 @@ export default function Home() {
     }
   };
 
+  const saveCustomerProfile = async (sourceCustomer, name, phone) => {
+    const persistedCustomer = (db.customers || []).find((customer) =>
+      String(customer.id) === String(sourceCustomer.id),
+    );
+    const customerId = persistedCustomer
+      ? String(persistedCustomer.id)
+      : sourceCustomer.legacy
+        ? String(sourceCustomer.id).startsWith("legacy:")
+          ? newId()
+          : String(sourceCustomer.id)
+        : String(sourceCustomer.id || newId());
+    let operations = [];
+    setSaving(true);
+    setBusyLabel("Сохраняю карточку клиента...");
+    setSyncStatus("saving");
+    setNotice("");
+    try {
+      operations = buildCustomerProfileOperations({
+        customerId,
+        sourceCustomer,
+        name,
+        phone,
+        database: db,
+      });
+      if (!operations.length) return customerId;
+      await apiPost("/api/db", { operations });
+      await load(true);
+      return customerId;
+    } catch (error) {
+      setSyncStatus("error");
+      if (error.conflict) setConflict({ mode: "batch", operations });
+      setNotice(error.conflict
+        ? "Конфликт: карточку клиента уже изменил другой сотрудник."
+        : error.message);
+      await load(true);
+      return false;
+    } finally {
+      setSaving(false);
+      setBusyLabel("");
+      setSyncStatus((current) => current === "saving" ? "online" : current);
+    }
+  };
+
   const remove = async (collection, item) => {
     const confirmation = collection === "clients"
-      ? "Удалить заказ окончательно? Связанные оплаты и долги будут аннулированы, списанные расходники возвращены. Для сохранения истории используйте статус отмены."
+      ? "Удалить заказ окончательно? Связанные оплаты и долги будут аннулированы. Для сохранения истории используйте статус отмены."
       : "Удалить запись?";
     if (!window.confirm(confirmation)) return false;
     setSaving(true);
@@ -504,7 +588,7 @@ export default function Home() {
       customersByPhone.get(normalizePhoneForMessaging(item.phone));
     return {
       ...item,
-      customerName: item.customerName || customer?.name || "",
+      customerName: customer?.name || item.customerName || "",
       phone: item.phone || customer?.phone || "",
     };
   });
@@ -614,6 +698,8 @@ export default function Home() {
             setQuery={setQuery}
             openReminder={openReminder}
             openForm={(item = null) => { setEditing(item); setFormOpen(true); }}
+            saveProfile={saveCustomerProfile}
+            saving={saving}
           />
         )}
         {tab === "stock" && (
@@ -657,6 +743,11 @@ export default function Home() {
           request={reminderRequest}
           db={db}
           onClose={() => setReminderRequest(null)}
+          onOpenAllTemplates={() => {
+            setReminderRequest(null);
+            setTab("reminders");
+            setMoreOpen(false);
+          }}
         />
       )}
 
@@ -755,14 +846,14 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
     .filter((item) => !item.paid && item.voided !== true)
     .reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const [windowOpen, setWindowOpen] = useState(false);
-  const [showAllWindows, setShowAllWindows] = useState(false);
   const activeWindows = (db.windows || []).filter((item) => {
     const date = parseDate(item.datetime);
     return date && date.getTime() >= Date.now();
   }).sort((first, second) =>
     (parseDate(first.datetime)?.getTime() || 0) - (parseDate(second.datetime)?.getTime() || 0),
   );
-  const visibleWindows = showAllWindows ? activeWindows : activeWindows.slice(0, 5);
+  const windowPagination = usePagination(activeWindows);
+  const todayPagination = usePagination(today);
   const createWindow = async (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -793,7 +884,7 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
           </div>
         </div>
         <div className="window-list">
-          {visibleWindows.map((item) => {
+          {windowPagination.items.map((item) => {
             const date = parseDate(item.datetime);
             return (
               <article className="window-card" key={item.id}>
@@ -809,16 +900,7 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
           })}
           {!activeWindows.length && <p className="windows-empty">Свободных окон нет</p>}
         </div>
-        {activeWindows.length > 5 && (
-          <button
-            type="button"
-            className="windows-expand text-button"
-            aria-expanded={showAllWindows}
-            onClick={() => setShowAllWindows((current) => !current)}
-          >
-            {showAllWindows ? "Свернуть" : `Показать все окна (${activeWindows.length})`}
-          </button>
-        )}
+        <PaginationControls pagination={windowPagination} />
       </section>
       {windowOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setWindowOpen(false)}>
@@ -833,7 +915,7 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
         </div>
       )}
       <div className="card-list">
-        {today.map((item) => (
+        {todayPagination.items.map((item) => (
           <article className="order-card" key={item.id} onClick={() => openForm(item)}>
             <div className="card-main">
               <StatusDot status={item.status} />
@@ -862,8 +944,9 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
             </div>
           </article>
         ))}
-        {!today.length && <Empty title="Свободный день" text="Новых записей на сегодня нет." />}
+        {!today.length && <Empty title="Свободный день" text="На сегодня записей нет. Нажмите «+ Запись» или откройте разделы заказов, чтобы посмотреть другие даты." />}
       </div>
+      <PaginationControls pagination={todayPagination} />
     </>
   );
 }
@@ -1057,7 +1140,7 @@ function MessageChannelIcon({ id }) {
   );
 }
 
-function ReminderComposer({ request, db, onClose }) {
+function ReminderComposer({ request, db, onClose, onOpenAllTemplates }) {
   const [selectedTemplateId, setSelectedTemplateId] = useState(request.templateId);
   const [discount, setDiscount] = useState("10%");
   const [channelNotice, setChannelNotice] = useState("");
@@ -1068,17 +1151,7 @@ function ReminderComposer({ request, db, onClose }) {
     setChannelNotice("");
   }, [request]);
 
-  const savedTemplates = (db.messageTemplates || []).filter((item) =>
-    item.module === "reminders" && item.kind === request.kind,
-  );
-  const savedById = new Map(savedTemplates.map((item) => [String(item.id), item]));
-  const defaultIds = new Set(REMINDER_TEMPLATE_DEFAULTS.map((item) => item.id));
-  const templates = [
-    ...REMINDER_TEMPLATE_DEFAULTS
-      .filter((item) => item.kind === request.kind)
-      .map((item) => savedById.get(String(item.id)) || item),
-    ...savedTemplates.filter((item) => !defaultIds.has(String(item.id))),
-  ].filter((item) => item.archived !== true);
+  const templates = getReminderTemplates(db.messageTemplates, request.kind);
   const selectedTemplate = templates.find((item) => String(item.id) === selectedTemplateId) ||
     templates[0] ||
     null;
@@ -1115,6 +1188,14 @@ function ReminderComposer({ request, db, onClose }) {
           <strong>{recipient.name || recipient.customerName || recipient.car || "Клиент"}</strong>
           {recipient.phone && <span>{recipient.phone}</span>}
         </p>
+        <div className="reminder-guide-note">
+          <p>
+            {request.kind === "winback"
+              ? "Вы открыли сообщение из карточки клиента — здесь шаблоны возврата клиента. Чтобы напомнить дату и время, откройте будущую запись и нажмите «Напомнить»."
+              : "Это напоминание о конкретной будущей записи. Проверьте дату и время в тексте перед отправкой."}
+          </p>
+          <button type="button" className="text-button" onClick={onOpenAllTemplates}>Открыть все шаблоны</button>
+        </div>
         <label>
           Шаблон сообщения
           <select
@@ -1253,6 +1334,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
     const normalizedSearch = searchText.trim().toLocaleLowerCase("ru");
     const filteredRows = sourceRows.filter((item) => {
       const matchesSearch = !normalizedSearch || [
+        item.customerName,
         item.car,
         item.phone,
         item.service,
@@ -1269,6 +1351,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
       return (firstDate - secondDate) * direction;
     });
   }, [allOrders, appointments, db.debts, filterDate, orderTab, searchText, sortOrder]);
+  const pagination = usePagination(rows);
   const winbackRecipients = useMemo(
     () => buildWinbackRecipients(db.customers || [], allOrders),
     [allOrders, db.customers],
@@ -1294,7 +1377,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
           <input
             type="search"
             aria-label="Поиск заказов"
-            placeholder="Автомобиль, телефон, услуга"
+            placeholder="Имя, автомобиль, телефон, услуга"
             value={searchText}
             onChange={(event) => setSearchText(event.target.value)}
           />
@@ -1319,7 +1402,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
         </label>
       </div>
       <div className="card-list">
-        {rows.map((item) => {
+        {pagination.items.map((item) => {
           const reminderSource = item.linkedOrder || item;
           const appointmentDate = parseDate(reminderSource.datetime);
           const reminderKind = isDone(reminderSource.status) ||
@@ -1382,6 +1465,7 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
         })}
         {!rows.length && <Empty title="Нет записей" text="Измените фильтр или выберите другой раздел." />}
       </div>
+      <PaginationControls pagination={pagination} />
     </>
   );
 }
@@ -1413,13 +1497,7 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
     if (reminderRequest.kind === "winback") setInactiveDays("0");
   }, [reminderRequest]);
 
-  const savedTemplates = (db.messageTemplates || []).filter((item) => item.module === "reminders");
-  const savedById = new Map(savedTemplates.map((item) => [String(item.id), item]));
-  const defaultIds = new Set(REMINDER_TEMPLATE_DEFAULTS.map((item) => item.id));
-  const templates = [
-    ...REMINDER_TEMPLATE_DEFAULTS.map((item) => savedById.get(item.id) || item),
-    ...savedTemplates.filter((item) => !defaultIds.has(String(item.id))),
-  ].filter((item) => item.archived !== true);
+  const templates = getReminderTemplates(db.messageTemplates);
   const selectedTemplate = templates.find((item) => String(item.id) === selectedTemplateId) || templates[0] || null;
 
   const customersById = new Map((db.customers || []).map((customer) => [String(customer.id), customer]));
@@ -1444,7 +1522,7 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
           customersByPhone.get(normalizePhoneForMessaging(item.phone));
         return {
           ...item,
-          name: item.customerName || customer?.name || "",
+          name: customer?.name || item.customerName || "",
           phone: item.phone || customer?.phone || "",
         };
       });
@@ -1468,11 +1546,13 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
     recipient.car,
     recipient.phone,
   ].some((value) => String(value || "").toLocaleLowerCase("ru").includes(normalizedRecipientSearch)));
-  const selectedRecipient = visibleRecipients.find((item) => String(item.id) === selectedRecipientId) ||
-    visibleRecipients.find((item) =>
+  const recipientPagination = usePagination(visibleRecipients);
+  const templatePagination = usePagination(templates);
+  const selectedRecipient = recipientPagination.items.find((item) => String(item.id) === selectedRecipientId) ||
+    recipientPagination.items.find((item) =>
       selectedRecipientPhone && normalizePhoneForMessaging(item.phone) === selectedRecipientPhone,
     ) ||
-    visibleRecipients[0] ||
+    recipientPagination.items[0] ||
     null;
   const message = selectedTemplate && selectedRecipient
     ? renderReminderTemplate(
@@ -1491,16 +1571,23 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
     setTemplateEditorOpen(true);
   };
 
-  const openEditTemplate = () => {
-    if (!selectedTemplate) return;
-    setEditingTemplate(selectedTemplate);
+  const editTemplate = (template) => {
+    if (!template) return;
+    setEditingTemplate(template);
     setTemplateDraft({
-      name: selectedTemplate.name || "",
-      kind: selectedTemplate.kind || "appointment",
-      language: selectedTemplate.language || "ru",
-      body: selectedTemplate.body || selectedTemplate.message || "",
+      name: template.name || "",
+      kind: template.kind || "appointment",
+      language: template.language || "ru",
+      body: template.body || template.message || "",
     });
     setTemplateEditorOpen(true);
+  };
+  const openEditTemplate = () => editTemplate(selectedTemplate);
+  const selectTemplate = (template) => {
+    setSelectedTemplateId(String(template.id));
+    setSelectedRecipientId("");
+    setSelectedRecipientPhone("");
+    setRecipientSearch("");
   };
 
   const saveTemplate = async (event) => {
@@ -1548,16 +1635,23 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
       {!canManageTemplates && (
         <p className="notice">Шаблоны может изменять администратор или менеджер.</p>
       )}
+      <details className="reminder-guide">
+        <summary>Как подготовить и отправить сообщение</summary>
+        <ol>
+          <li>Выберите шаблон: напоминание о записи или возврат клиента.</li>
+          <li>Выберите получателя и проверьте готовый текст в предпросмотре.</li>
+          <li>Нажмите нужный мессенджер. Сообщение откроется там, а отправку нужно подтвердить самостоятельно.</li>
+        </ol>
+        <p>Кнопка «Напомнить» в карточке клиента готовит сообщение о возврате; для напоминания о времени записи нажмите её на карточке будущей записи.</p>
+      </details>
       <section className="reminder-compose">
         <label>
           Шаблон сообщения
           <select
             value={selectedTemplate ? String(selectedTemplate.id) : ""}
             onChange={(event) => {
-              setSelectedTemplateId(event.target.value);
-              setSelectedRecipientId("");
-              setSelectedRecipientPhone("");
-              setRecipientSearch("");
+                const template = templates.find((item) => String(item.id) === event.target.value);
+                if (template) selectTemplate(template);
             }}
           >
             {templates.map((template) => (
@@ -1605,7 +1699,7 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
             }}
             disabled={!visibleRecipients.length}
           >
-            {visibleRecipients.map((recipient) => {
+            {recipientPagination.items.map((recipient) => {
               const date = selectedTemplate?.kind === "winback"
                 ? recipient.lastVisit
                 : recipient.datetime;
@@ -1626,6 +1720,7 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
             </small>
           )}
         </label>
+        <PaginationControls pagination={recipientPagination} />
         {selectedTemplate && canManageTemplates && (
           <div className="reminder-template-actions">
             <button type="button" className="secondary-button" disabled={saving} onClick={openEditTemplate}>
@@ -1633,6 +1728,44 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
             </button>
           </div>
         )}
+      </section>
+      <section className="reminder-library">
+        <div className="reminder-library-heading">
+          <div>
+            <p className="eyebrow">Библиотека сообщений</p>
+            <h3>Все шаблоны</h3>
+          </div>
+          <small>{templates.length}</small>
+        </div>
+        <div className="reminder-template-list">
+          {templatePagination.items.map((template) => (
+            <article
+              className={`reminder-template-card${String(template.id) === String(selectedTemplate?.id) ? " active" : ""}`}
+              key={template.id}
+            >
+              <div className="reminder-template-card-heading">
+                <button type="button" onClick={() => selectTemplate(template)}>
+                  <strong>{template.name}</strong>
+                  <small>
+                    {template.kind === "winback" ? "Возврат клиента" : "Напоминание о записи"}
+                    {" · "}{template.language === "ro" ? "Română" : "Русский"}
+                  </small>
+                </button>
+                {canManageTemplates && (
+                  <button type="button" className="text-button" disabled={saving} onClick={() => editTemplate(template)}>
+                    Изменить
+                  </button>
+                )}
+              </div>
+              <details>
+                <summary>Показать текст</summary>
+                <p>{template.body || template.message || ""}</p>
+              </details>
+            </article>
+          ))}
+          {!templates.length && <Empty title="Шаблонов нет" text="Добавьте первый шаблон сообщения." />}
+        </div>
+        <PaginationControls pagination={templatePagination} />
       </section>
       <section className="reminder-preview">
         <div className="reminder-preview-head">
@@ -1759,7 +1892,7 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
   );
 }
 
-function Customers({ db, query, setQuery, openForm, openReminder }) {
+function Customers({ db, query, setQuery, openForm, openReminder, saveProfile, saving }) {
   const clients = recordList(db.clients);
   const customers = recordList(db.customers);
   const winbackRecipients = useMemo(
@@ -1767,18 +1900,22 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
     [clients, customers],
   );
   const [sort, setSort] = useState("recent");
-  const [expanded, setExpanded] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
   const normalized = query.trim().toLowerCase();
   const legacyCustomers = clients
     .filter((item) => item.customerId && !customers.some((customer) => String(customer.id) === String(item.customerId)))
-    .map((item) => ({ id: item.customerId, name: item.customerName || item.car || "", phone: item.phone || "", car: item.car || "", legacy: true }));
+    .map((item) => ({ id: item.customerId, name: item.customerName || "", phone: item.phone || "", car: item.car || "", legacy: true }));
   const legacyWithoutId = clients
     .filter((item) => !item.customerId)
-    .map((item) => ({ id: `legacy:${item.phone || item.id}`, name: item.car || "", phone: item.phone || "", car: item.car || "", legacy: true }));
+    .map((item) => ({ id: `legacy:${item.phone || item.id}`, name: item.customerName || "", phone: item.phone || "", car: item.car || "", legacy: true }));
   const allCustomers = [...customers, ...legacyCustomers, ...legacyWithoutId]
     .filter((customer, index, rows) => rows.findIndex((row) => String(row.id) === String(customer.id)) === index);
   const matching = allCustomers.filter((customer) =>
-    !normalized || `${customer.name || ""} ${customer.phone || ""}`.toLowerCase().includes(normalized));
+    !normalized ||
+    `${customer.name || ""} ${customer.phone || ""} ${customerMetrics(customer).vehicles.join(" ")}`
+      .toLowerCase()
+      .includes(normalized),
+  );
   const customerMetrics = (customer) => {
     const history = clients.filter((item) =>
       (customer.id && String(item.customerId || "") === String(customer.id)) ||
@@ -1850,6 +1987,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
     if (sort === "debt") return secondMetrics.debtCents - firstMetrics.debtCents;
     return (secondMetrics.lastVisit?.getTime() || 0) - (firstMetrics.lastVisit?.getTime() || 0);
   });
+  const pagination = usePagination(visible);
 
   return (
     <>
@@ -1865,7 +2003,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
         </select>
       </div>
       <div className="card-list customer-list">
-        {visible.map((customer) => {
+        {pagination.items.map((customer) => {
           const metrics = customerMetrics(customer);
           const { history, paidCents, debtCents, lastVisit, vehicles } = metrics;
           const lastVisitText = lastVisit
@@ -1898,13 +2036,14 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
               <button
                 type="button"
                 className="customer-open"
-                aria-expanded={expanded === customer.id}
-                onClick={() => setExpanded((current) => current === customer.id ? "" : customer.id)}
+                aria-haspopup="dialog"
+                aria-expanded={String(selectedCustomer?.id) === String(customer.id)}
+                onClick={() => setSelectedCustomer(customer)}
               >
                 <div className="customer-main">
                   <div className="customer-avatar">{(customer.name || customer.phone || "К").slice(0, 1).toUpperCase()}</div>
                   <div>
-                    <h3>{customer.name || history[0]?.car || "Клиент"}</h3>
+                    <h3>{customer.name || "Имя не указано"}</h3>
                     {contactPhone
                       ? <span className="customer-phone">{contactPhone}</span>
                       : <span className="customer-phone">Телефон не указан</span>}
@@ -1916,7 +2055,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
                   <small>{history.length} визитов · {lastVisitText}</small>
                   {debtCents > 0 && <strong className="debt">Долг {money(centsToAmount(debtCents))}</strong>}
                 </div>
-                <span className="customer-open-label">{expanded === customer.id ? "Скрыть карточку" : "Открыть карточку"}</span>
+                <span className="customer-open-label">Открыть карточку</span>
               </button>
               <OrderPhone
                 phone={contactPhone}
@@ -1929,39 +2068,150 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
                   phone: contactPhone,
                 })}
               />
-              {expanded === customer.id && (
-                <div className="customer-details">
-                  <div className="customer-history">
-                    {history
-                      .slice()
-                      .sort((first, second) =>
-                        (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
-                      )
-                      .map((visit) => (
-                        <button className="customer-visit" type="button" key={visit.id} onClick={() => openForm(visit)}>
-                          <strong>{visit.car || "Автомобиль"}</strong>
-                          <span>{parseDate(visit.datetime)?.toLocaleDateString("ru-RU") || "Дата не указана"} · {visit.service || "Услуга"}</span>
-                          <small>{money(getOrderPrice(visit) ?? 0)}</small>
-                        </button>
-                      ))}
-                    {!history.length && <p>Визитов пока нет</p>}
-                  </div>
-                  <button className="repeat-button" type="button" onClick={() => openForm({
-                    customerId: customer.id,
-                    car: vehicles[0] || last?.car || "",
-                    phone: contactPhone,
-                    service: last?.service || "",
-                    servicePrice: last?.servicePrice || "",
-                    comment: last?.comment || "",
-                  })}>Повторная запись</button>
-                </div>
-              )}
             </article>
           );
         })}
         {!visible.length && <Empty title="Клиентов нет" text="Измените запрос или добавьте запись." />}
       </div>
+      <PaginationControls pagination={pagination} />
+      {selectedCustomer && (
+        <CustomerDialog
+          key={String(selectedCustomer.id)}
+          customer={selectedCustomer}
+          metrics={customerMetrics(selectedCustomer)}
+          saving={saving}
+          onClose={() => setSelectedCustomer(null)}
+          onSave={(name, phone) => saveProfile(selectedCustomer, name, phone)}
+          onSaved={(id, name, phone) => setSelectedCustomer((current) => ({
+            ...current,
+            id,
+            name,
+            phone,
+            legacy: false,
+          }))}
+          onOpenOrder={(visit) => {
+            setSelectedCustomer(null);
+            openForm(visit);
+          }}
+          onRepeat={(draft) => {
+            setSelectedCustomer(null);
+            openForm(draft);
+          }}
+          onReminder={() => {
+            const metrics = customerMetrics(selectedCustomer);
+            const last = metrics.history.slice().sort((first, second) =>
+              (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
+            )[0];
+            const phone = selectedCustomer.phone || last?.phone || "";
+            setSelectedCustomer(null);
+            openReminder("winback", {
+              id: `customer:${selectedCustomer.id}`,
+              reminderId: `customer:${selectedCustomer.id}`,
+              customerId: selectedCustomer.id,
+              name: selectedCustomer.name,
+              car: last?.car || metrics.vehicles[0] || "",
+              phone,
+            });
+          }}
+        />
+      )}
     </>
+  );
+}
+
+function CustomerDialog({ customer, metrics, saving, onClose, onSave, onSaved, onOpenOrder, onRepeat, onReminder }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(customer.name || "");
+  const [phone, setPhone] = useState(customer.phone || "");
+  const history = metrics.history.slice().sort((first, second) =>
+    (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
+  );
+  const pagination = usePagination(history);
+  const lastVisit = history[0];
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const customerId = await onSave(name, phone);
+    if (!customerId) return;
+    setEditing(false);
+    onSaved(customerId, name.trim(), phone.trim());
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => event.target === event.currentTarget && !saving && onClose()}
+    >
+      <section className="sheet customer-dialog" role="dialog" aria-modal="true" aria-labelledby="customer-dialog-title">
+        <div className="sheet-head">
+          <div>
+            <p className="eyebrow">Карточка клиента</p>
+            <h2 id="customer-dialog-title">{customer.name || "Новый клиент"}</h2>
+          </div>
+          <button type="button" disabled={saving} onClick={onClose}>Закрыть</button>
+        </div>
+        <div className="customer-dialog-summary">
+          <div><span>Телефон</span><strong>{customer.phone || "Не указан"}</strong></div>
+          <div><span>Автомобили</span><strong>{metrics.vehicles.join(" · ") || "Пока не указаны"}</strong></div>
+          <div><span>Оплачено</span><strong>{money(centsToAmount(metrics.paidCents))}</strong></div>
+          <div><span>Долг</span><strong>{money(centsToAmount(metrics.debtCents))}</strong></div>
+        </div>
+        <div className="customer-dialog-actions">
+          <button type="button" className="secondary-button" disabled={saving} onClick={() => setEditing((current) => !current)}>
+            {editing ? "Отменить изменение" : "Изменить карточку"}
+          </button>
+          <button type="button" className="secondary-button" onClick={onReminder}>Напомнить</button>
+        </div>
+        {editing && (
+          <form className="customer-edit-form" onSubmit={submit}>
+            <label>
+              Имя клиента
+              <input value={name} onChange={(event) => setName(event.target.value)} required autoComplete="name" />
+            </label>
+            <label>
+              Телефон
+              <input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} autoComplete="tel" />
+            </label>
+            <button className="primary-button" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : "Сохранить карточку"}
+            </button>
+          </form>
+        )}
+        <section className="customer-history">
+          <div className="customer-history-heading">
+            <div>
+              <h3>История визитов</h3>
+              <small>{metrics.history.length} визитов · последний: {lastVisit ? dateTimeText(lastVisit.datetime) : "нет"}</small>
+            </div>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => onRepeat({
+                customerId: customer.id,
+                customerName: customer.name || "",
+                car: lastVisit?.car || metrics.vehicles[0] || "",
+                phone: customer.phone || lastVisit?.phone || "",
+                service: lastVisit?.service || "",
+                servicePrice: lastVisit?.servicePrice || "",
+                comment: lastVisit?.comment || "",
+              })}
+            >
+              Повторная запись
+            </button>
+          </div>
+          {pagination.items.map((visit) => (
+            <button className="customer-visit" type="button" key={visit.id} onClick={() => onOpenOrder(visit)}>
+              <strong>{visit.car || "Автомобиль"}</strong>
+              <span>{dateTimeText(visit.datetime)} · {visit.service || "Услуга"}</span>
+              <small>{money(getOrderPrice(visit) ?? 0)}</small>
+            </button>
+          ))}
+          {!history.length && <p>Визитов пока нет</p>}
+          <PaginationControls pagination={pagination} />
+        </section>
+      </section>
+    </div>
   );
 }
 
@@ -1970,6 +2220,7 @@ function Stock({ db, upsert, remove, saving }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const rows = (db.warehouse || []).filter((item) => item.name?.toLowerCase().includes(query.toLowerCase()));
+  const pagination = usePagination(rows);
   const saveItem = async (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -1993,6 +2244,9 @@ function Stock({ db, upsert, remove, saving }) {
   };
   return (
     <>
+      <p className="stock-help">
+        Здесь ведётся только складской остаток. Покупку расходника добавляй отдельно в «Финансы» → «Добавить расход».
+      </p>
       <div className="stock-toolbar">
         <label className="search">
           <span className="search-icon">⌕</span>
@@ -2001,7 +2255,7 @@ function Stock({ db, upsert, remove, saving }) {
         <button className="icon-add" type="button" onClick={() => { setEditing(null); setOpen(true); }} aria-label="Добавить расходник">+</button>
       </div>
       <div className="card-list">
-        {rows.map((item) => (
+        {pagination.items.map((item) => (
           <article className={`stock-card ${Number(item.qty || 0) <= Number(item.minQty || 0) ? "low-stock" : ""}`} key={item.id} onClick={() => editItem(item)}>
             <div>
               <h3>{item.name}</h3>
@@ -2017,6 +2271,7 @@ function Stock({ db, upsert, remove, saving }) {
         ))}
         {!rows.length && <Empty title="Склад пуст" text="Позиции расходников появятся здесь." />}
       </div>
+      <PaginationControls pagination={pagination} />
       {open && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
           <form className="sheet" onSubmit={saveItem}>
@@ -2083,6 +2338,7 @@ function AuditLog({ items, employeeProfiles }) {
       fields,
     ].join(" ").toLowerCase().includes(normalizedQuery);
   });
+  const pagination = usePagination(visible);
 
   return (
     <>
@@ -2098,7 +2354,7 @@ function AuditLog({ items, employeeProfiles }) {
         <small>Найдено: {visible.length}</small>
       </div>
       <div className="audit-list">
-        {visible.map((event) => {
+        {pagination.items.map((event) => {
           const action = AUDIT_ACTION_LABELS[event.actionType] || {
             label: event.type === "audit" ? "Действие" : "Старый лог",
             className: "",
@@ -2159,6 +2415,7 @@ function AuditLog({ items, employeeProfiles }) {
           />
         )}
       </div>
+      <PaginationControls pagination={pagination} />
     </>
   );
 }
@@ -2203,19 +2460,17 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
         ...item,
         reportPrice: orderPrice,
         priceKnown: orderPrice !== null,
-        materialCost: calculateOrderMaterialCost(item),
       };
     });
-  const calculatedOrders = completedOrders.filter((item) =>
-    item.priceKnown && item.materialCost.known,
-  );
+  const completedPagination = usePagination(completedOrders);
+  const calculatedOrders = completedOrders.filter((item) => item.priceKnown);
   const uncalculatedOrders = completedOrders.length - calculatedOrders.length;
-  const machineProfitCents = calculatedOrders.reduce(
-    (sum, item) => sum + amountToCents(item.reportPrice) - item.materialCost.costCents,
+  const orderRevenueCents = calculatedOrders.reduce(
+    (sum, item) => sum + amountToCents(item.reportPrice),
     0,
   );
   const netProfitCents = calculateNetProfitCents({
-    vehicleProfitCents: machineProfitCents,
+    orderRevenueCents,
     expenseCents: cashFlow.expenseCents,
     incompleteOrderCount: uncalculatedOrders,
   });
@@ -2298,6 +2553,7 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
     (parseDate(second.date || second.datetime)?.getTime() || 0) -
       (parseDate(first.date || first.datetime)?.getTime() || 0),
   );
+  const operationPagination = usePagination(operations);
   const dateInputValue = (value) => {
     const date = parseDate(value);
     if (!date) return "";
@@ -2357,31 +2613,30 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
       </section>
       <section className="finance-section">
         <div className="finance-section-heading">
-          <h2>Прибыль с заказов</h2>
-          <small>Снятия владельца не считаются расходом.</small>
+          <h2>Выручка с завершённых заказов</h2>
+          <small>Закупки расходников добавляйте отдельно в раздел «Расходы».</small>
         </div>
         <div className="finance-profit-grid">
           <section className="profit-card">
-            <span>Прибыль с завершённых заказов</span>
+            <span>Стоимость завершённых услуг</span>
             <strong>
               {completedOrders.length === 0
                 ? money(0)
                 : uncalculatedOrders > 0
                   ? calculatedOrders.length > 0 ? "Частично" : "Не рассчитана"
-                  : money(centsToAmount(machineProfitCents))}
+                  : money(centsToAmount(orderRevenueCents))}
             </strong>
-            <small>Цена услуги минус закупочная стоимость расходников, внесённых в заказ.</small>
+            <small>Сумма цен услуг по завершённым заказам. Складские расходники здесь не учитываются.</small>
             <small>
               Учтено {calculatedOrders.length} из {completedOrders.length} заказов за период.
               Это записи заказов, а не количество разных машин.
               {calculatedOrders.length > 0 && uncalculatedOrders > 0
-                ? ` Частичная сумма: ${money(centsToAmount(machineProfitCents))}.`
+                ? ` Частичная сумма: ${money(centsToAmount(orderRevenueCents))}.`
                 : ""}
             </small>
             {uncalculatedOrders > 0 && (
               <small className="finance-warning">
-                Ещё {uncalculatedOrders} заказов не учтены: проверь цену услуги и отметь расходники.
-                Если расходников не было, сохрани заказ с пустым списком.
+                Ещё {uncalculatedOrders} заказов не учтены: укажи цену услуги в заказе.
               </small>
             )}
           </section>
@@ -2419,29 +2674,18 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
           <h2>Завершённые заказы</h2>
           <small>{completedOrders.length} за выбранный период</small>
         </div>
-        {completedOrders.map((order) => {
-          const materialCost = order.materialCost;
+        {completedPagination.items.map((order) => {
           return (
             <article key={order.id}>
               <div>
                 <strong>{order.car || "Автомобиль"}</strong>
                 <small>{order.service || "Услуга не указана"} · {dateTimeText(order.datetime)}</small>
-                <small>
-                  {!order.priceKnown ? "Нужно указать цену услуги" : ""}
-                  {!order.priceKnown && !materialCost.known ? " · " : ""}
-                  {materialCost.known
-                    ? `Расходники: ${money(centsToAmount(materialCost.costCents))}`
-                    : order.stockUsageTracked
-                      ? "Нужно указать закупочную цену расходников"
-                      : "Нужно подтвердить расходники (пустой список — значит, их не было)"}
-                </small>
+                {!order.priceKnown && <small>Нужно указать цену услуги</small>}
               </div>
               <div className="machine-profit-values">
                 <small>{order.priceKnown ? `Цена: ${money(order.reportPrice)}` : "Цена не указана"}</small>
                 <strong>
-                  {order.priceKnown && materialCost.known
-                    ? money(centsToAmount(amountToCents(order.reportPrice) - materialCost.costCents))
-                    : "Прибыль не рассчитана"}
+                  {order.priceKnown ? money(order.reportPrice) : "Выручка не рассчитана"}
                 </strong>
                 <button type="button" className="text-button" onClick={() => openOrder(order)}>Открыть заказ</button>
               </div>
@@ -2450,10 +2694,11 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
         })}
         {!completedOrders.length && <p className="finance-empty">Нет выполненных заказов за выбранный период.</p>}
       </section>
+      <PaginationControls pagination={completedPagination} />
       <div className="finance-history">
         <h2>Все операции</h2>
         <section className="operation-list">
-          {operations.map((item) => (
+          {operationPagination.items.map((item) => (
             <article key={item.id}>
               <div>
                 <strong>{item.type}</strong>
@@ -2485,6 +2730,7 @@ function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
           ))}
           {!operations.length && <Empty title="Нет операций" text="Оплаты, расходы и изъятия появятся здесь." />}
         </section>
+        <PaginationControls pagination={operationPagination} />
       </div>
       {open && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
@@ -2518,6 +2764,7 @@ function VideoDescriptions({ items, saving, canManage, author, upsert }) {
   const [editing, setEditing] = useState(null);
   const [copyNotice, setCopyNotice] = useState("");
   const visibleItems = items.filter((item) => item.archived !== true);
+  const pagination = usePagination(visibleItems);
 
   const saveVideo = async (event) => {
     event.preventDefault();
@@ -2577,7 +2824,7 @@ function VideoDescriptions({ items, saving, canManage, author, upsert }) {
         )}
       </section>
       <section className="video-description-list">
-        {visibleItems.map((video) => (
+        {pagination.items.map((video) => (
           <article className="video-description-card" key={video.id}>
             <div className="video-description-copy">
               <strong>{video.title || "Описание"}</strong>
@@ -2607,6 +2854,7 @@ function VideoDescriptions({ items, saving, canManage, author, upsert }) {
           />
         )}
       </section>
+      <PaginationControls pagination={pagination} />
       {open && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !saving && setOpen(false)}>
           <form className="sheet" onSubmit={saveVideo}>
@@ -2650,9 +2898,10 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
   const [editingService, setEditingService] = useState(null);
   const [serviceDraft, setServiceDraft] = useState({ name: "", price: "", duration: 60 });
   const [services, setServices] = useState(db.services || []);
-  const [stockDraft, setStockDraft] = useState(item?.stockUsage || []);
+  const servicePagination = usePagination(services.filter((service) => service.archived !== true));
   const initial = item?.presetCustomer ? {
     car: item.presetCustomer?.car || "",
+    customerName: item.presetCustomer?.name || "",
     phone: item.presetCustomer?.phone || "",
   } : item ? {
     ...item,
@@ -2672,21 +2921,11 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
       window.alert("Оплаченная сумма не может быть больше стоимости заказа.");
       return;
     }
-    const stockUsage = stockDraft.map((usage) => {
-      const stock = (db.warehouse || []).find((row) => String(row.id) === String(usage.id));
-      const unitCost = usage.unitCost ?? stock?.unitCost;
-      return {
-        ...usage,
-        name: stock?.name || usage.name || "",
-        unitCost: unitCost == null || unitCost === ""
-          ? null
-          : centsToAmount(amountToCents(unitCost)),
-      };
-    });
     const selectedStatus = String(data.get("status"));
     const value = {
       ...initial,
       id: initial.id || newId(),
+      customerName: String(data.get("customerName")).trim(),
       car: String(data.get("car")).trim(),
       phone: String(data.get("phone")).trim(),
       service: String(data.get("service")).trim(),
@@ -2697,8 +2936,6 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
       paymentExcluded: explicitPaidCents > 0 ? false : initial.paymentExcluded,
       status: selectedStatus,
       comment: String(data.get("comment")).trim(),
-      stockUsage,
-      stockUsageTracked: isDone(selectedStatus) || initial.stockUsageTracked === true,
       windowId: initial.windowId || "",
       customerId: initial.customerId || "",
       vehicleId: initial.vehicleId || "",
@@ -2748,6 +2985,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
           <button type="button" disabled={saving} onClick={onClose}>Закрыть</button>
         </div>
         <div className="form-grid">
+          <label>Имя клиента<input name="customerName" autoComplete="name" defaultValue={initial.customerName || ""} placeholder="Имя и фамилия" required /></label>
           <label>Автомобиль<input name="car" defaultValue={initial.car || ""} placeholder="BMW M5" required /></label>
           <label>Телефон<input name="phone" type="tel" defaultValue={initial.phone || ""} placeholder="+373" /></label>
           <label>
@@ -2772,7 +3010,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
         {serviceOpen && (
           <div className="inline-form">
             <div className="service-manager-list">
-              {services.filter((service) => service.archived !== true).map((service) => (
+              {servicePagination.items.map((service) => (
                 <article key={service.id}>
                   <span>{service.name} · {money(service.price || 0)}</span>
                   <button type="button" onClick={() => {
@@ -2789,6 +3027,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
                 </article>
               ))}
             </div>
+            <PaginationControls pagination={servicePagination} />
             <div className="service-add-fields">
               <label>Название<input value={serviceDraft.name} onChange={(event) => setServiceDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Полировка кузова" /></label>
               <div className="form-grid">
@@ -2810,53 +3049,6 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
         </fieldset>
         {statusPayment === "partial" && (
           <label>Оплачено сейчас<input type="number" inputMode="decimal" min="0" step="0.01" value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} placeholder="Сумма предоплаты" /></label>
-        )}
-        {(db.warehouse || []).length > 0 && (
-          <fieldset className="stock-usage">
-            <legend>Списать расходники</legend>
-            <small className="finance-form-help">
-              Для расчёта прибыли выберите фактический расход по выполненному заказу и укажите закупочную цену единицы на складе.
-            </small>
-            {(db.warehouse || []).map((stock) => {
-              const usage = stockDraft.find((row) => row.id === stock.id)?.qty || 0;
-              return (
-                <div className="stock-usage-row" key={stock.id}>
-                  <div>
-                    <strong>{stock.name}</strong>
-                    <small>
-                      Остаток: {stock.qty || 0}
-                      {stock.unitCost == null ? " · цена не указана" : ` · ${money(stock.unitCost)}/ед.`}
-                    </small>
-                  </div>
-                  <div className="mini-stepper">
-                    <button type="button" onClick={() => setStockDraft((current) => {
-                      const next = Math.max(0, usage - 1);
-                      const previous = current.find((row) => String(row.id) === String(stock.id));
-                      return next
-                        ? [...current.filter((row) => row.id !== stock.id), {
-                            id: stock.id,
-                            name: stock.name,
-                            qty: next,
-                            unitCost: previous?.unitCost ?? stock.unitCost ?? null,
-                          }]
-                        : current.filter((row) => row.id !== stock.id);
-                    })}>−</button>
-                    <strong>{usage}</strong>
-                    <button type="button" onClick={() => setStockDraft((current) => {
-                      const next = Math.min(Number(stock.qty || 0), usage + 1);
-                      const previous = current.find((row) => String(row.id) === String(stock.id));
-                      return [...current.filter((row) => row.id !== stock.id), {
-                        id: stock.id,
-                        name: stock.name,
-                        qty: next,
-                        unitCost: previous?.unitCost ?? stock.unitCost ?? null,
-                      }];
-                    })}>+</button>
-                  </div>
-                </div>
-              );
-            })}
-          </fieldset>
         )}
         <label>Комментарий<textarea name="comment" rows="3" defaultValue={initial.comment || ""} placeholder="Особенности работы" /></label>
         <button className="primary-button sticky-save" type="submit" disabled={saving}>{saving ? "Сохранение" : "Сохранить"}</button>

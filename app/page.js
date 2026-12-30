@@ -685,6 +685,8 @@ export default function Home() {
             changeStatus={changeOrderStatus}
             markDebtPaid={markDebtPaid}
             remove={(item) => remove("clients", item)}
+            StatusDotComponent={StatusDot}
+            OrderPhoneComponent={OrderPhone}
           />
         )}
         {tab === "reminders" && (

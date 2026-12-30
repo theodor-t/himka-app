@@ -2603,10 +2603,6 @@ textarea:focus {
   min-width: 0;
 }
 
-.order-form .form-grid label:nth-child(3) {
-  grid-column: auto;
-}
-
 .order-form .form-grid label:nth-child(4) {
   grid-column: 1 / -1;
 }
@@ -2622,6 +2618,8 @@ textarea:focus {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+  width: 100%;
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -2636,6 +2634,8 @@ textarea:focus {
 }
 
 .payment-picker button {
+  width: 100%;
+  min-width: 0;
   min-height: 48px;
   border: 1px solid var(--border);
   border-radius: 12px;

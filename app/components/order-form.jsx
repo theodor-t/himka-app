@@ -121,7 +121,6 @@ export default function OrderForm({ db, item, saving, onClose, onSave, createId 
               value={servicePrice}
               onChange={(event) => setServicePrice(event.target.value)}
             />
-            <small>Подставляется из каталога. Для этого заказа цену можно изменить сейчас или позже.</small>
           </label>
           <label>
             Статус заказа

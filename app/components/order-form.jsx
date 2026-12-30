@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { recordList } from "../lib/records.mjs";
-import { amountToCents, centsToAmount, localDateTimeValue, parseDate } from "../lib/format.mjs";
+import { amountToCents, centsToAmount, localDateTimeValue, money, parseDate } from "../lib/format.mjs";
 import { getOrderPrice } from "../lib/finance-report.mjs";
 import DatetimeField from "./datetime-field";
 

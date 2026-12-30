@@ -227,6 +227,15 @@ export async function GET(request) {
       );
     }
     const status = payload.status >= 400 || payload.error ? payload.status || 502 : 200;
+    if (status === 401) {
+      return NextResponse.json(
+        {
+          error: "Google Apps Script отклонил API-ключ. URL GOOGLE_SCRIPT_URL ведёт на другое развертывание или проект.",
+          code: "GOOGLE_SCRIPT_API_KEY_REJECTED",
+        },
+        { status: 502 },
+      );
+    }
     return status >= 400
       ? NextResponse.json(payload, { status })
       : NextResponse.json(readableDatabaseForRole(payload, role, username));

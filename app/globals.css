@@ -1889,7 +1889,7 @@ textarea:focus {
 }
 
 .operation-actions button,
-.service-manager-list button {
+.service-catalog-actions button {
   min-height: 44px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1900,27 +1900,76 @@ textarea:focus {
   font-weight: 700;
 }
 
-.service-manager-list {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 12px;
+.service-catalog-help {
+  margin: 10px 2px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
-.service-manager-list article {
+.service-catalog-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.service-catalog-list {
+  display: grid;
+  gap: 8px;
+}
+
+.service-catalog-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 48px;
-  padding: 4px 4px 4px 10px;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-panel);
+  background: var(--surface);
 }
 
-.service-manager-list span {
+.service-catalog-card.archived {
+  opacity: 0.72;
+}
+
+.service-catalog-card > div:first-child {
+  display: grid;
+  gap: 4px;
   min-width: 0;
+}
+
+.service-catalog-card strong {
   overflow-wrap: anywhere;
   font-size: 12px;
+}
+
+.service-catalog-card small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.service-catalog-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.service-catalog-actions button {
+  padding: 0 10px;
+}
+
+.order-form label > small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.45;
 }
 
 .empty-state {
@@ -2361,6 +2410,23 @@ textarea:focus {
 
   .customer-toolbar {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .service-catalog-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .service-catalog-toolbar > button {
+    width: 100%;
+  }
+
+  .service-catalog-card {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .service-catalog-actions button {
+    flex: 1;
   }
 
   .customer-sort {

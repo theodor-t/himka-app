@@ -30,6 +30,7 @@ const PRIMARY_TABS = [
   ["finance", "Финансы"],
 ];
 const MORE_TABS = [
+  ["services", "Услуги"],
   ["reminders", "Напоминания"],
   ["stock", "Склад"],
   ["videos", "Видео"],
@@ -710,6 +711,14 @@ export default function Home() {
             remove={(item) => remove("warehouse", item)}
           />
         )}
+        {tab === "services" && (
+          <Services
+            db={db}
+            saving={saving}
+            canManage={roleCanWriteCollection(auth.role, "services")}
+            upsert={(item, expected) => upsert("services", item, expected)}
+          />
+        )}
         {tab === "finance" && (
           <Finance
             db={db}
@@ -751,7 +760,7 @@ export default function Home() {
         />
       )}
 
-      {tab !== "finance" && tab !== "stock" && tab !== "videos" && tab !== "reminders" && tab !== "logs" && (
+      {tab !== "finance" && tab !== "stock" && tab !== "services" && tab !== "videos" && tab !== "reminders" && tab !== "logs" && (
         <button className="floating-add" type="button" onClick={() => { setEditing(null); setFormOpen(true); }} aria-label="Новая запись">
           <span>+</span>
           Запись
@@ -809,12 +818,12 @@ export default function Home() {
 
       {formOpen && (
         <OrderForm
+          key={editing?.id || "new"}
           db={db}
           item={editing}
           saving={saving}
           onClose={() => setFormOpen(false)}
           onSave={(item) => saveOrder(item)}
-          onAddService={(item, expected) => upsert("services", item, expected)}
         />
       )}
       {conflict && (
@@ -1034,6 +1043,14 @@ function NavIcon({ id }) {
         <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H20v15H5.5A2.5 2.5 0 0 1 3 17.5z" />
         <path d="M3 8h17M16 13h4" />
         <circle cx="16" cy="13" r="1" fill="currentColor" stroke="none" />
+      </>
+    ),
+    services: (
+      <>
+        <path d="M4 6h16M4 12h16M4 18h16" />
+        <circle cx="8" cy="6" r="1.5" fill="currentColor" stroke="none" />
+        <circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none" />
+        <circle cx="10" cy="18" r="1.5" fill="currentColor" stroke="none" />
       </>
     ),
     reminders: (
@@ -2215,6 +2232,191 @@ function CustomerDialog({ customer, metrics, saving, onClose, onSave, onSaved, o
   );
 }
 
+function Services({ db, saving, canManage, upsert }) {
+  const [query, setQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [formError, setFormError] = useState("");
+  const normalizedQuery = query.trim().toLocaleLowerCase("ru");
+  const rows = recordList(db.services)
+    .filter((service) =>
+      (showArchived || service.archived !== true) &&
+      String(service.name || "").toLocaleLowerCase("ru").includes(normalizedQuery),
+    )
+    .sort((first, second) =>
+      String(first.name || "").localeCompare(String(second.name || ""), "ru"),
+    );
+  const pagination = usePagination(rows);
+
+  const openEditor = (service = null) => {
+    setEditing(service);
+    setFormError("");
+    setOpen(true);
+  };
+
+  const saveService = async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const name = String(data.get("name") || "").trim();
+    const priceText = String(data.get("price") || "").trim();
+    const price = Number(priceText);
+    const duration = Number(data.get("duration"));
+    if (!name || !priceText || !Number.isFinite(price) || price < 0) {
+      setFormError("Укажите название услуги и корректную цену.");
+      return;
+    }
+    if (!Number.isSafeInteger(duration) || duration < 1) {
+      setFormError("Укажите длительность услуги в целых минутах.");
+      return;
+    }
+    const duplicate = recordList(db.services).find((service) =>
+      service.archived !== true &&
+      String(service.id) !== String(editing?.id || "") &&
+      String(service.name || "").trim().toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"),
+    );
+    if (duplicate) {
+      setFormError("Услуга с таким названием уже есть в каталоге.");
+      return;
+    }
+    const service = {
+      ...editing,
+      id: editing?.id || newId(),
+      name,
+      price: centsToAmount(amountToCents(price)),
+      duration,
+      archived: false,
+    };
+    if (!(await upsert(service, editing))) return;
+    setOpen(false);
+    setEditing(null);
+  };
+
+  const toggleArchived = async (service) => {
+    await upsert({ ...service, archived: service.archived !== true }, service);
+  };
+
+  return (
+    <>
+      <section className="section-head service-catalog-head">
+        <div>
+          <p className="eyebrow">Каталог</p>
+          <h2>Типы услуг и цены</h2>
+        </div>
+        {canManage && (
+          <button type="button" className="text-button" disabled={saving} onClick={() => openEditor()}>
+            + Услуга
+          </button>
+        )}
+      </section>
+      <p className="service-catalog-help">
+        Выбранная услуга подставляет цену по умолчанию в запись. Цену записи можно изменить отдельно — изменение каталога не переписывает старые заказы.
+      </p>
+      <div className="service-catalog-toolbar">
+        <label className="search">
+          <span className="search-icon" aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Найти услугу"
+          />
+        </label>
+        {canManage && (
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => setShowArchived((current) => !current)}
+          >
+            {showArchived ? "Скрыть архив" : "Архив"}
+          </button>
+        )}
+      </div>
+      <div className="service-catalog-list">
+        {pagination.items.map((service) => (
+          <article className={`service-catalog-card${service.archived === true ? " archived" : ""}`} key={service.id}>
+            <div>
+              <strong>{service.name || "Услуга"}</strong>
+              <small>{money(service.price || 0)} · {service.duration || 60} мин</small>
+              {service.archived === true && <small>В архиве · не предлагается в новых записях</small>}
+            </div>
+            {canManage && (
+              <div className="service-catalog-actions">
+                <button type="button" onClick={() => openEditor(service)}>Изменить</button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => toggleArchived(service)}
+                >
+                  {service.archived === true ? "Вернуть" : "В архив"}
+                </button>
+              </div>
+            )}
+          </article>
+        ))}
+        {!rows.length && (
+          <Empty
+            title={showArchived ? "Услуг не найдено" : "Услуг пока нет"}
+            text={canManage ? "Добавьте услугу с ценой и длительностью." : "Услуги появятся здесь после добавления в каталог."}
+          />
+        )}
+      </div>
+      <PaginationControls pagination={pagination} />
+      {open && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => event.target === event.currentTarget && !saving && setOpen(false)}
+        >
+          <form className="sheet" onSubmit={saveService}>
+            <div className="sheet-head">
+              <div>
+                <p className="eyebrow">Каталог услуг</p>
+                <h2>{editing ? "Изменить услугу" : "Новая услуга"}</h2>
+              </div>
+              <button type="button" disabled={saving} onClick={() => setOpen(false)}>Закрыть</button>
+            </div>
+            <label>
+              Название
+              <input name="name" required defaultValue={editing?.name || ""} placeholder="Например, полировка кузова" />
+            </label>
+            <div className="form-grid">
+              <label>
+                Цена по умолчанию, MDL
+                <input
+                  name="price"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="0.01"
+                  required
+                  defaultValue={editing?.price ?? ""}
+                />
+              </label>
+              <label>
+                Длительность, минут
+                <input
+                  name="duration"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  step="1"
+                  required
+                  defaultValue={editing?.duration ?? 60}
+                />
+              </label>
+            </div>
+            {formError && <p className="notice error">{formError}</p>}
+            <button className="primary-button sticky-save" type="submit" disabled={saving}>
+              {saving ? "Сохранение..." : "Сохранить услугу"}
+            </button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}
+
 function Stock({ db, upsert, remove, saving }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -2875,7 +3077,19 @@ function VideoDescriptions({ items, saving, canManage, author, upsert }) {
   );
 }
 
-function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
+function OrderForm({ db, item, saving, onClose, onSave }) {
+  const initial = item?.presetCustomer ? {
+    car: item.presetCustomer?.car || "",
+    customerName: item.presetCustomer?.name || "",
+    phone: item.presetCustomer?.phone || "",
+  } : item ? {
+    ...item,
+    servicePrice: getOrderPrice(item) ?? "",
+  } : {};
+  const services = recordList(db.services);
+  const serviceOptions = services.filter((service) =>
+    service.archived !== true || service.name === initial.service,
+  );
   const ledgerPaid = item?.id
     ? (db.incomes || [])
       .filter((income) =>
@@ -2894,19 +3108,9 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
   const [paidAmount, setPaidAmount] = useState(
     item?.id ? centsToAmount(ledgerPaid) : item?.paidAmount || "",
   );
-  const [serviceOpen, setServiceOpen] = useState(false);
-  const [editingService, setEditingService] = useState(null);
-  const [serviceDraft, setServiceDraft] = useState({ name: "", price: "", duration: 60 });
-  const [services, setServices] = useState(db.services || []);
-  const servicePagination = usePagination(services.filter((service) => service.archived !== true));
-  const initial = item?.presetCustomer ? {
-    car: item.presetCustomer?.car || "",
-    customerName: item.presetCustomer?.name || "",
-    phone: item.presetCustomer?.phone || "",
-  } : item ? {
-    ...item,
-    servicePrice: getOrderPrice(item) ?? "",
-  } : {};
+  const [servicePrice, setServicePrice] = useState(
+    initial.servicePrice == null ? "" : String(initial.servicePrice),
+  );
   const submit = (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -2945,37 +3149,8 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
     onSave(value);
   };
   const selectService = (event) => {
-    const service = services.find((row) => row.name === event.target.value);
-    if (!service) return;
-    const amount = event.currentTarget.form.elements.amount;
-    amount.value = String(service.price || "");
-  };
-  const addService = async () => {
-    const name = serviceDraft.name.trim();
-    if (
-      !name ||
-      serviceDraft.price === "" ||
-      !Number.isFinite(Number(serviceDraft.price)) ||
-      Number(serviceDraft.price) < 0
-    ) {
-      window.alert("Укажите название услуги и корректную цену.");
-      return;
-    }
-    const service = {
-      ...editingService,
-      id: editingService?.id || newId(),
-      name,
-      price: centsToAmount(amountToCents(serviceDraft.price)),
-      duration: Number(serviceDraft.duration || 60),
-    };
-    const saved = await onAddService?.(service, editingService);
-    if (saved === false) return;
-    setServices((current) => [
-      ...current.filter((row) => row.id !== service.id),
-      service,
-    ]);
-    setEditingService(null);
-    setServiceDraft({ name: "", price: "", duration: 60 });
+    const service = serviceOptions.find((row) => row.name === event.target.value);
+    setServicePrice(service ? String(service.price ?? "") : "");
   };
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !saving && onClose()}>
@@ -2992,11 +3167,30 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
             Услуга
             <select name="service" defaultValue={initial.service || ""} onChange={selectService}>
               <option value="">Выберите услугу</option>
-              {services.filter((service) => service.archived !== true).map((service) => <option key={service.id} value={service.name}>{service.name}</option>)}
+              {initial.service && !serviceOptions.some((service) => service.name === initial.service) && (
+                <option value={initial.service}>{initial.service} · не в каталоге</option>
+              )}
+              {serviceOptions.map((service) => (
+                <option key={service.id} value={service.name}>
+                  {service.name} · {money(service.price || 0)}{service.archived === true ? " · архив" : ""}
+                </option>
+              ))}
             </select>
           </label>
           <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(initial.datetime || new Date())} required /></label>
-          <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={initial.servicePrice || ""} /></label>
+          <label>
+            Цена услуги, MDL
+            <input
+              name="amount"
+              type="number"
+              inputMode="decimal"
+              min="0"
+              step="0.01"
+              value={servicePrice}
+              onChange={(event) => setServicePrice(event.target.value)}
+            />
+            <small>Подставляется из каталога. Для этого заказа цену можно изменить сейчас или позже.</small>
+          </label>
           <label>
             Статус заказа
             <select name="status" defaultValue={initial.status || "В ожидании"}>
@@ -3004,43 +3198,6 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
             </select>
           </label>
         </div>
-        <button className="secondary-button" type="button" onClick={() => { setEditingService(null); setServiceDraft({ name: "", price: "", duration: 60 }); setServiceOpen((current) => !current); }}>
-          {serviceOpen ? "Скрыть управление услугами" : "Управление услугами"}
-        </button>
-        {serviceOpen && (
-          <div className="inline-form">
-            <div className="service-manager-list">
-              {servicePagination.items.map((service) => (
-                <article key={service.id}>
-                  <span>{service.name} · {money(service.price || 0)}</span>
-                  <button type="button" onClick={() => {
-                    setEditingService(service);
-                    setServiceDraft({ name: service.name, price: String(service.price || ""), duration: service.duration || 60 });
-                  }}>Изменить</button>
-                  <button type="button" disabled={saving} onClick={async () => {
-                    const archived = { ...service, archived: true };
-                    const saved = await onAddService?.(archived, service);
-                    if (saved !== false) {
-                      setServices((current) => current.map((row) => row.id === service.id ? archived : row));
-                    }
-                  }}>Скрыть</button>
-                </article>
-              ))}
-            </div>
-            <PaginationControls pagination={servicePagination} />
-            <div className="service-add-fields">
-              <label>Название<input value={serviceDraft.name} onChange={(event) => setServiceDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Полировка кузова" /></label>
-              <div className="form-grid">
-                <label>Цена, MDL<input value={serviceDraft.price} onChange={(event) => setServiceDraft((current) => ({ ...current, price: event.target.value }))} type="number" inputMode="decimal" min="0" step="0.01" /></label>
-                <label>Длительность, мин<input value={serviceDraft.duration} onChange={(event) => setServiceDraft((current) => ({ ...current, duration: event.target.value }))} type="number" inputMode="numeric" min="1" step="1" /></label>
-              </div>
-            </div>
-            <div className="inline-actions">
-              <button type="button" onClick={() => { setServiceOpen(false); setEditingService(null); }}>Закрыть</button>
-              <button type="button" disabled={saving} onClick={addService}>{saving ? "Сохранение..." : editingService ? "Сохранить услугу" : "Добавить услугу"}</button>
-            </div>
-          </div>
-        )}
         <fieldset className="payment-picker">
           <legend>Оплата</legend>
           <button type="button" className={statusPayment === "paid" ? "active" : ""} onClick={() => setStatusPayment("paid")}>Оплачено</button>

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { recordList } from "../lib/records.mjs";
 import { amountToCents, centsToAmount, localDateTimeValue, parseDate } from "../lib/format.mjs";
 import { getOrderPrice } from "../lib/finance-report.mjs";
+import DatetimeField from "./datetime-field";
 
 const ORDER_STATUS_OPTIONS = ["В ожидании", "В работе", "Готово", "Выдан", "Отменен", "Не пришел"];
 function orderStatusOptions(status) { return status && !ORDER_STATUS_OPTIONS.includes(status) ? [status, ...ORDER_STATUS_OPTIONS] : ORDER_STATUS_OPTIONS; }
@@ -108,7 +109,7 @@ export default function OrderForm({ db, item, saving, onClose, onSave, createId 
               ))}
             </select>
           </label>
-          <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(initial.datetime || new Date())} required /></label>
+          <label>Дата и время<DatetimeField name="datetime" defaultValue={localDateTimeValue(initial.datetime || new Date())} required /></label>
           <label>
             Цена услуги, MDL
             <input

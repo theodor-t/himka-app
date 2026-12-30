@@ -27,6 +27,17 @@ test("internal monitoring HUD opens from the more menu", async ({ page }) => {
   await expect(page.getByText("Событий за 24 часа")).toBeVisible();
 });
 
+test("reminder scenario queue switches between before, winback and custom", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Ещё" }).click();
+  await page.getByRole("button", { name: "Напоминания" }).click();
+  await expect(page.getByRole("heading", { name: "Кому писать и когда" })).toBeVisible();
+  await page.getByRole("button", { name: "Вернуть клиента" }).click();
+  await expect(page.getByText("Не были минимум дней")).toBeVisible();
+  await page.getByRole("button", { name: "Свой сценарий" }).click();
+  await expect(page.getByText("Очередь пуста")).toBeVisible();
+});
+
 test("mobile viewport keeps primary navigation visible", async ({ page }) => {
   await page.setViewportSize({ width: 393, height: 852 });
   await page.goto("/");

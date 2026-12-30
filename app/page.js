@@ -6,6 +6,7 @@ import AuditLog from "./components/audit-log";
 import Finance from "./components/finance";
 import Orders from "./components/orders";
 import Monitoring from "./components/monitoring";
+import DatetimeField from "./components/datetime-field";
 import Reminders from "./components/reminders";
 import Customers from "./components/customers";
 import OrderForm from "./components/order-form";
@@ -594,9 +595,12 @@ export default function Home() {
     };
   });
   const appointments = allOrders.filter((item) => !["Отменен", "Не пришел"].includes(item.status));
-  const visibleMoreTabs = auth.role === "technician"
+  const visibleMoreTabs = (auth.role === "technician"
     ? MORE_TABS.filter(([id]) => !["logs", "monitoring"].includes(id))
-    : MORE_TABS;
+    : MORE_TABS.filter(() => true))
+    .sort((first, second) =>
+      first[0] === "monitoring" ? 1 : second[0] === "monitoring" ? -1 : 0,
+    );
   const moreActive = visibleMoreTabs.some(([id]) => id === tab);
 
   return (
@@ -929,7 +933,7 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setWindowOpen(false)}>
           <form className="sheet" onSubmit={createWindow}>
             <div className="sheet-head"><h2>Новое свободное окно</h2><button type="button" onClick={() => setWindowOpen(false)}>Закрыть</button></div>
-            <label>Дата и время<input name="datetime" type="datetime-local" defaultValue={localDateTimeValue(new Date(Date.now() + 3600000))} required /></label>
+            <label>Дата и время<DatetimeField name="datetime" defaultValue={localDateTimeValue(new Date(Date.now() + 3600000))} required /></label>
             <label>Комментарий<input name="comment" placeholder="Например: 1 час" /></label>
             <button className="primary-button sticky-save" type="submit" disabled={saving}>
               {saving ? "Сохранение..." : "Добавить окно"}

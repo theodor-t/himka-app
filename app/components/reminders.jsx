@@ -21,6 +21,8 @@ export default function Reminders({
   const [selectedRecipientId, setSelectedRecipientId] = useState("");
   const [selectedRecipientPhone, setSelectedRecipientPhone] = useState("");
   const [recipientSearch, setRecipientSearch] = useState("");
+  const [scenario, setScenario] = useState("before");
+  const [beforeHours, setBeforeHours] = useState("24");
   const [inactiveDays, setInactiveDays] = useState("60");
   const [discount, setDiscount] = useState("10%");
   const [templateEditorOpen, setTemplateEditorOpen] = useState(false);
@@ -74,6 +76,48 @@ export default function Reminders({
       });
   }, [db.clients, db.customers]);
 
+  const customRecipients = useMemo(() => {
+    const byKey = new Map();
+    const add = (recipient) => {
+      const key = recipient.customerId
+        ? `customer:${recipient.customerId}`
+        : normalizePhoneForMessaging(recipient.phone)
+          ? `phone:${normalizePhoneForMessaging(recipient.phone)}`
+          : `visit:${recipient.id}`;
+      if (!byKey.has(key)) byKey.set(key, recipient);
+    };
+    (db.customers || []).forEach((customer) => add({
+      id: `customer:${customer.id}`,
+      customerId: customer.id,
+      name: customer.name || "",
+      phone: customer.phone || "",
+      car: "",
+      lastVisit: "",
+    }));
+    (db.clients || []).forEach((visit) => {
+      const key = visit.customerId ? `customer:${visit.customerId}` : normalizePhoneForMessaging(visit.phone)
+        ? `phone:${normalizePhoneForMessaging(visit.phone)}`
+        : `visit:${visit.id}`;
+      const current = byKey.get(key);
+      const visitedAt = parseDate(visit.datetime);
+      const lastVisit = isDoneStatus(visit.status) && visitedAt &&
+        (!current?.lastVisit || visitedAt.getTime() > parseDate(current.lastVisit)?.getTime())
+        ? visit.datetime
+        : current?.lastVisit || "";
+      byKey.set(key, {
+        id: key,
+        customerId: visit.customerId || current?.customerId || "",
+        name: current?.name || visit.customerName || "",
+        phone: current?.phone || visit.phone || "",
+        car: current?.car || visit.car || "",
+        lastVisit,
+      });
+    });
+    return [...byKey.values()].sort((first, second) =>
+      String(first.name || first.car || "").localeCompare(String(second.name || second.car || ""), "ru"),
+    );
+  }, [db.clients, db.customers]);
+
   const winbackRecipients = useMemo(
     () => buildWinbackRecipients(db.customers || [], db.clients || []),
     [db.clients, db.customers],
@@ -83,7 +127,22 @@ export default function Reminders({
   const eligibleWinbackRecipients = winbackRecipients.filter((recipient) =>
     !Number(inactiveDays) || (parseDate(recipient.lastVisit)?.getTime() || 0) <= inactiveCutoff.getTime(),
   );
-  const recipients = selectedTemplate?.kind === "winback"
+  const hours = Math.max(1, Number(beforeHours) || 24);
+  const beforeAppointmentRecipients = upcomingAppointments.filter((recipient) => {
+    const date = parseDate(recipient.datetime);
+    return date && date.getTime() <= Date.now() + hours * 60 * 60 * 1000;
+  });
+  const scenarioRecipients = scenario === "before"
+    ? beforeAppointmentRecipients
+    : scenario === "winback"
+      ? eligibleWinbackRecipients
+      : customRecipients;
+  const scenarioPagination = usePagination(scenarioRecipients);
+  const recipients = scenario === "custom"
+    ? customRecipients
+    : scenario === "before"
+      ? beforeAppointmentRecipients
+      : selectedTemplate?.kind === "winback"
     ? eligibleWinbackRecipients
     : upcomingAppointments;
   const normalizedRecipientSearch = recipientSearch.trim().toLocaleLowerCase("ru");
@@ -94,8 +153,8 @@ export default function Reminders({
   ].some((value) => String(value || "").toLocaleLowerCase("ru").includes(normalizedRecipientSearch)));
   const recipientPagination = usePagination(visibleRecipients);
   const templatePagination = usePagination(templates);
-  const selectedRecipient = recipientPagination.items.find((item) => String(item.id) === selectedRecipientId) ||
-    recipientPagination.items.find((item) =>
+  const selectedRecipient = visibleRecipients.find((item) => String(item.id) === selectedRecipientId) ||
+    visibleRecipients.find((item) =>
       selectedRecipientPhone && normalizePhoneForMessaging(item.phone) === selectedRecipientPhone,
     ) ||
     recipientPagination.items[0] ||
@@ -165,6 +224,14 @@ export default function Reminders({
     window.setTimeout(() => setCopyNotice(""), 1800);
   };
 
+  const prepareScenarioRecipient = (recipient) => {
+    setSelectedRecipientId(String(recipient.id));
+    setSelectedRecipientPhone(normalizePhoneForMessaging(recipient.phone));
+    setRecipientSearch("");
+    if (scenario === "before") setSelectedTemplateId("default-appointment-ru");
+    if (scenario === "winback") setSelectedTemplateId("default-winback-ru");
+  };
+
   return (
     <>
       <section className="section-head reminder-section-head">
@@ -181,6 +248,53 @@ export default function Reminders({
       {!canManageTemplates && (
         <p className="notice">Шаблоны может изменять администратор или менеджер.</p>
       )}
+      <section className="reminder-scenarios">
+        <div className="reminder-scenarios-head">
+          <div>
+            <p className="eyebrow">Сценарии</p>
+            <h3>Кому писать и когда</h3>
+          </div>
+          <small>{scenarioRecipients.length} в очереди</small>
+        </div>
+        <div className="reminder-scenario-tabs">
+          <button type="button" className={scenario === "before" ? "active" : ""} onClick={() => setScenario("before")}>Перед записью</button>
+          <button type="button" className={scenario === "winback" ? "active" : ""} onClick={() => setScenario("winback")}>Вернуть клиента</button>
+          <button type="button" className={scenario === "custom" ? "active" : ""} onClick={() => setScenario("custom")}>Свой сценарий</button>
+        </div>
+        {scenario === "before" && (
+          <label className="reminder-scenario-setting">
+            Напомнить за часов
+            <input type="number" min="1" max="168" value={beforeHours} onChange={(event) => setBeforeHours(event.target.value)} />
+          </label>
+        )}
+        {scenario === "winback" && (
+          <label className="reminder-scenario-setting">
+            Не были минимум дней
+            <input type="number" min="0" max="3650" value={inactiveDays} onChange={(event) => setInactiveDays(event.target.value)} />
+          </label>
+        )}
+        <div className="reminder-scenario-list">
+          {scenarioPagination.items.map((recipient) => {
+            const date = scenario === "before" ? recipient.datetime : recipient.lastVisit;
+            return (
+              <article key={recipient.id}>
+                <div>
+                  <strong>{recipient.name || recipient.car || "Клиент"}</strong>
+                  <small>{recipient.car ? `${recipient.car} · ` : ""}{recipient.phone || "Телефон не указан"}</small>
+                  <small>{date ? dateTimeText(date) : scenario === "custom" ? "Выберите вручную" : "Дата не указана"}</small>
+                </div>
+                <button type="button" className="secondary-button" onClick={() => prepareScenarioRecipient(recipient)}>
+                  Подготовить
+                </button>
+              </article>
+            );
+          })}
+          {!scenarioRecipients.length && (
+            <Empty title="Очередь пуста" text="Нет клиентов, подходящих под выбранный сценарий." />
+          )}
+        </div>
+        <PaginationControls pagination={scenarioPagination} />
+      </section>
       <details className="reminder-guide">
         <summary>Как подготовить и отправить сообщение</summary>
         <ol>

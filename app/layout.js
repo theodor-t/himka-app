@@ -62,10 +62,12 @@ export const metadata = {
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [
-      { url: "/angel-app-icon-192.webp", sizes: "192x192", type: "image/webp" },
-      { url: "/angel-app-icon.webp", sizes: "512x512", type: "image/webp" },
+      { url: "/angel-app-icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/angel-app-icon-512.png", sizes: "512x512", type: "image/png" },
     ],
-    apple: "/angel-app-icon-192.webp",
+    apple: [
+      { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+    ],
   },
   appleWebApp: {
     capable: true,

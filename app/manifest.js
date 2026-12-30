@@ -10,15 +10,15 @@ export default function manifest() {
     theme_color: "#080d18",
     icons: [
       {
-        src: "/angel-app-icon-192.webp",
+        src: "/angel-app-icon-192.png",
         sizes: "192x192",
-        type: "image/webp",
+        type: "image/png",
         purpose: "any maskable",
       },
       {
-        src: "/angel-app-icon.webp",
+        src: "/angel-app-icon-512.png",
         sizes: "512x512",
-        type: "image/webp",
+        type: "image/png",
         purpose: "any maskable",
       },
     ],

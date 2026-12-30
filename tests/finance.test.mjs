@@ -127,6 +127,21 @@ test("manual payment exclusion hides a client without inventing income", () => {
   assert.deepEqual(db.incomes, []);
 });
 
+test("reset historical orders do not create balances or appear in unpaid clients", () => {
+  const db = {
+    clients: [{
+      id: "old-visit",
+      servicePrice: 400,
+      paymentExcluded: true,
+      financeExcluded: true,
+    }],
+    incomes: [],
+    debts: [],
+  };
+  assert.equal(outstandingForClient(db, db.clients[0]), 0);
+  assert.deepEqual(getUnpaidClients(db), []);
+});
+
 test("removing a client group cascades visits, payments, debts, and debt allocations", () => {
   const db = {
     clients: [{ id: "visit-1" }, { id: "visit-2" }, { id: "other" }],

@@ -1,40 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  calculateAccountBalances,
+  calculateCashFlow,
   calculateOrderMaterialCost,
+  getOrderPrice,
 } from "../app/lib/finance-report.mjs";
 
-test("account balances start from the entered snapshot and include only newer classified movements", () => {
-  const balances = calculateAccountBalances({
-    settings: {
-      openingCash: 100,
-      openingNonCash: 300,
-      startedAt: "2026-06-01T10:00:00.000Z",
-    },
-    incomes: [
-      { amount: 50, paymentMethod: "cash", createdAt: "2026-06-01T09:59:00.000Z" },
-      { amount: 40, paymentMethod: "cash", createdAt: "2026-06-01T10:01:00.000Z" },
-      { amount: 70, paymentMethod: "card", createdAt: "2026-06-01T10:02:00.000Z" },
-      { amount: 20, createdAt: "2026-06-01T10:03:00.000Z" },
-    ],
-    expenses: [
-      { amount: 10, paymentMethod: "cash", createdAt: "2026-06-01T10:04:00.000Z" },
-    ],
-    withdrawals: [
-      { amount: 5, paymentMethod: "transfer", createdAt: "2026-06-01T10:05:00.000Z" },
-    ],
-  });
-
-  assert.deepEqual(balances, {
-    cashCents: 13000,
-    nonCashCents: 36500,
-    unknownCount: 1,
+test("cash flow reports receipts less expenses and owner withdrawals, ignoring voided records", () => {
+  assert.deepEqual(calculateCashFlow({
+    incomes: [{ amount: 250 }, { amount: 30, voided: true }],
+    expenses: [{ amount: 60 }],
+    withdrawals: [{ amount: 40 }],
+  }), {
+    receivedCents: 25000,
+    expenseCents: 6000,
+    withdrawalCents: 4000,
+    cashCents: 15000,
   });
 });
 
-test("account balance stays unset until a starting snapshot is saved", () => {
-  assert.equal(calculateAccountBalances({ settings: null, incomes: [{ amount: 100 }] }), null);
+test("order price reads legacy price values without treating missing values as zero", () => {
+  assert.equal(getOrderPrice({ servicePrice: "", price: 120 }), 120);
+  assert.equal(getOrderPrice({ servicePrice: 0, price: 120 }), 0);
+  assert.equal(getOrderPrice({ servicePrice: null }), null);
 });
 
 test("order material cost requires reviewed usage and a unit cost for every consumed item", () => {

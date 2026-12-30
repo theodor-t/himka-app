@@ -60,26 +60,86 @@ button {
 .app-loader {
   display: grid;
   justify-items: center;
-  gap: 16px;
+  gap: 10px;
 }
 
-.loader-mark {
-  width: 62px;
-  height: 62px;
-  border-radius: 19px;
-  background: var(--surface);
+.app-loader strong {
+  color: var(--text);
+  font-size: 13px;
+  letter-spacing: 0.2em;
 }
 
-.loader-ring {
-  width: 28px;
-  height: 28px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: app-loader-spin 0.8s linear infinite;
+.app-loader > span {
+  color: var(--muted);
+  font-size: 12px;
 }
 
-@keyframes app-loader-spin {
+.vehicle-loader {
+  display: block;
+  width: min(400px, 90vw);
+  height: auto;
+  overflow: visible;
+}
+
+.vehicle-loader.compact {
+  width: 56px;
+  min-width: 56px;
+}
+
+.vehicle-loader-road {
+  fill: none;
+  stroke: #586675;
+  stroke-width: 1;
+}
+
+.vehicle-loader-shadow {
+  fill: #8eb4d4;
+  opacity: 0.14;
+  filter: blur(3px);
+}
+
+.vehicle-loader-car {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: vehicle-loader-drive 1.25s ease-in-out infinite;
+}
+
+.vehicle-loader-tire {
+  fill: #10151a;
+  stroke: #c7d5e0;
+  stroke-width: 2.5;
+}
+
+.vehicle-loader-rim {
+  fill: #11171d;
+  stroke: #d3e1ec;
+  stroke-width: 2;
+}
+
+.vehicle-loader-spokes {
+  fill: none;
+  stroke: #b9c8d3;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.vehicle-loader-hub {
+  fill: #dce7ef;
+}
+
+.vehicle-loader-wheel-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: vehicle-loader-spin 0.7s linear infinite;
+}
+
+@keyframes vehicle-loader-drive {
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes vehicle-loader-spin {
   to {
     transform: rotate(360deg);
   }
@@ -95,16 +155,28 @@ button {
   background: var(--surface);
 }
 
-.brand-mark {
-  width: 56px;
-  height: 56px;
-  display: grid;
-  place-items: center;
+.auth-logo {
+  display: block;
+  width: min(176px, 100%);
+  height: auto;
+  margin: 0 auto;
+  object-fit: contain;
+}
+
+.header-brand {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.header-logo {
+  width: 48px;
+  height: 48px;
+  flex: none;
   border: 1px solid var(--border);
-  border-radius: 18px;
-  color: var(--accent);
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  border-radius: 14px;
+  object-fit: cover;
 }
 
 .eyebrow {
@@ -588,26 +660,55 @@ textarea:focus {
   min-height: 54px;
 }
 
-.order-date-input {
+.order-date-control {
   position: relative;
-  display: block;
   min-width: 0;
-  width: 100%;
-}
-
-.order-date-input input {
-  width: 100%;
-}
-
-.order-date-placeholder {
-  position: absolute;
-  top: 50%;
-  left: 12px;
-  z-index: 1;
-  transform: translateY(-50%);
-  color: var(--muted);
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
   font-size: 12px;
-  pointer-events: none;
+  font-weight: 500;
+}
+
+.order-date-control > span {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.order-date-control svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.order-date-control input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.order-date-control:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .search {
@@ -1169,39 +1270,6 @@ textarea:focus {
   align-content: start;
 }
 
-.finance-balance-card {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-}
-
-.finance-balance-card > div {
-  min-width: 0;
-  display: grid;
-  align-content: start;
-  gap: 6px;
-}
-
-.finance-balance-card span {
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.finance-balance-card strong {
-  font-size: 18px;
-  overflow-wrap: anywhere;
-}
-
-.finance-balance-card > button,
-.finance-balance-card > small {
-  grid-column: 1 / -1;
-}
-
-.finance-balance-card > small,
 .finance-form-help {
   color: var(--muted);
   font-size: 11px;
@@ -1309,6 +1377,10 @@ textarea:focus {
   border-radius: 14px;
 }
 
+.net-profit-card {
+  border-color: var(--accent);
+}
+
 .profit-card strong {
   font-size: 24px;
 }
@@ -1322,6 +1394,18 @@ textarea:focus {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.finance-reset {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
+.finance-reset small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .operation-list {
@@ -1530,15 +1614,6 @@ textarea:focus {
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
-}
-
-.toast-spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid #5b6571;
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: app-loader-spin 0.75s linear infinite;
 }
 
 .floating-add {
@@ -1977,7 +2052,7 @@ textarea:focus {
   }
 
   .finance-metrics {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .sheet {
@@ -1989,5 +2064,12 @@ textarea:focus {
 
   .modal-backdrop {
     align-items: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vehicle-loader-car,
+  .vehicle-loader-wheel-spin {
+    animation: none;
   }
 }

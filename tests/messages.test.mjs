@@ -122,3 +122,20 @@ test("winback recipients use each customer's latest completed past visit", () =>
   assert.equal(recipients[0].car, "BMW X5");
   assert.equal(recipients[0].lastVisit, "2025-04-01T10:00:00");
 });
+
+test("winback recipient building ignores malformed customer and visit rows", () => {
+  const recipients = buildWinbackRecipients(
+    [null, { id: "customer-1", phone: "+37369123456" }],
+    [null, {
+      id: "visit-1",
+      customerId: "customer-1",
+      phone: "+37369123456",
+      datetime: "2025-04-01T10:00:00",
+      status: "Готово",
+    }],
+    new Date("2026-01-01T12:00:00"),
+  );
+
+  assert.equal(recipients.length, 1);
+  assert.equal(recipients[0].id, "customer:customer-1");
+});

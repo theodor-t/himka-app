@@ -37,57 +37,59 @@ export function buildOrderOperations({ item, editing, database, now = new Date()
     item,
     ...expected(editing),
   }];
-  const paymentDelta = paidCents - recordedCents;
-  if (paymentDelta !== 0) {
-    const paymentId = newId();
-    const recordedAt = now.toISOString();
-    operations.push({
-      collection: "incomes",
-      id: paymentId,
-      item: {
+  if (item.paymentExcluded !== true) {
+    const paymentDelta = paidCents - recordedCents;
+    if (paymentDelta !== 0) {
+      const paymentId = newId();
+      const recordedAt = now.toISOString();
+      operations.push({
+        collection: "incomes",
         id: paymentId,
+        item: {
+          id: paymentId,
+          clientId: item.id,
+          orderId: item.id,
+          amount: centsToAmount(paymentDelta),
+          paymentMethod: "cash",
+          source: "order-adjustment",
+          date: recordedAt,
+          createdAt: recordedAt,
+        },
+      });
+    }
+
+    const debts = (database.debts || []).filter((debt) =>
+      String(debt.orderId || debt.clientId || "") === String(item.id) && debt.voided !== true,
+    );
+    const debt = debts[0];
+    if (debt && (debt.id === undefined || debt.id === null || debt.id === "")) {
+      throw new Error("У связанного долга нет ID. Обновите запись долга перед редактированием заказа.");
+    }
+    const balanceCents = Math.max(0, totalCents - paidCents);
+    if (balanceCents > 0 || debt) {
+      const debtItem = {
+        ...(debt || {}),
+        id: debt?.id || `order-debt-${item.id}`,
         clientId: item.id,
         orderId: item.id,
-        amount: centsToAmount(paymentDelta),
-        paymentMethod: item.paymentMethod || "unknown",
-        source: "order-adjustment",
-        date: recordedAt,
-        createdAt: recordedAt,
-      },
-    });
-  }
-
-  const debts = (database.debts || []).filter((debt) =>
-    String(debt.orderId || debt.clientId || "") === String(item.id) && debt.voided !== true,
-  );
-  const debt = debts[0];
-  if (debt && (debt.id === undefined || debt.id === null || debt.id === "")) {
-    throw new Error("У связанного долга нет ID. Обновите запись долга перед редактированием заказа.");
-  }
-  const balanceCents = Math.max(0, totalCents - paidCents);
-  if (balanceCents > 0 || debt) {
-    const debtItem = {
-      ...(debt || {}),
-      id: debt?.id || `order-debt-${item.id}`,
-      clientId: item.id,
-      orderId: item.id,
-      amount: centsToAmount(balanceCents),
-      paid: balanceCents === 0,
-      date: debt?.date || now.toISOString(),
-    };
-    operations.push({
-      collection: "debts",
-      id: debtItem.id,
-      item: debtItem,
-      ...expected(debt),
-    });
-    for (const duplicate of debts.slice(1)) {
+        amount: centsToAmount(balanceCents),
+        paid: balanceCents === 0,
+        date: debt?.date || now.toISOString(),
+      };
       operations.push({
         collection: "debts",
-        id: String(duplicate.id),
-        item: { ...duplicate, amount: 0, paid: true },
-        ...expected(duplicate),
+        id: debtItem.id,
+        item: debtItem,
+        ...expected(debt),
       });
+      for (const duplicate of debts.slice(1)) {
+        operations.push({
+          collection: "debts",
+          id: String(duplicate.id),
+          item: { ...duplicate, amount: 0, paid: true },
+          ...expected(duplicate),
+        });
+      }
     }
   }
 

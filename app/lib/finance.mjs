@@ -109,6 +109,7 @@ export function totalPaidForService(incomes, clientId) {
 }
 
 export function outstandingForClient(db, client) {
+  if (client.financeExcluded === true && client.paymentExcluded === true) return 0;
   const servicePrice = amountToCents(client.servicePrice);
   const debtBalance = amountToCents(
     sumAmounts(

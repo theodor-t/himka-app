@@ -1,10 +1,12 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiGet, apiPost } from "./lib/api-client.mjs";
 import { amountToCents, centsToAmount, dateTimeText, localDateTimeValue, money, parseDate } from "./lib/format.mjs";
 import { buildDeleteOrderOperations, buildOrderOperations } from "./lib/order-operations.mjs";
-import { calculateAccountBalances, calculateOrderMaterialCost } from "./lib/finance-report.mjs";
+import { calculateCashFlow, calculateOrderMaterialCost, getOrderPrice } from "./lib/finance-report.mjs";
+import { buildFinanceResetOperations } from "./lib/finance-reset.mjs";
 import { roleCanWriteCollection } from "./lib/access-control.mjs";
 import {
   buildWinbackRecipients,
@@ -92,12 +94,10 @@ function isWork(status) {
   return ["В работе", "Выполняется", "Принят"].includes(status);
 }
 
-function paymentMethodLabel(method) {
-  return {
-    cash: "Наличные",
-    card: "Карта / терминал",
-    transfer: "Перевод на счёт",
-  }[method] || "Способ оплаты не указан";
+function recordList(value) {
+  return Array.isArray(value)
+    ? value.filter((item) => item !== null && typeof item === "object" && !Array.isArray(item))
+    : [];
 }
 
 export default function Home() {
@@ -156,9 +156,11 @@ export default function Home() {
       setDb(next);
       setSyncStatus("online");
       if (!quiet) setNotice("");
+      return true;
     } catch (error) {
       setSyncStatus("error");
       setNotice(error.message);
+      return false;
     } finally {
       loadingRef.current = false;
     }
@@ -319,11 +321,49 @@ export default function Home() {
     }
   };
 
+  const resetFinance = async () => {
+    if (auth.role !== "admin") {
+      setNotice("Сброс финансов доступен только администратору.");
+      return;
+    }
+    if (!window.confirm(
+      "Начать финансовый учёт с нуля?\n\n" +
+      "Оплаты, расходы, снятия и долги будут удалены. " +
+      "Клиенты и история заказов останутся, оплаченные суммы станут 0. " +
+      "Старые заказы не будут влиять на новые финансовые показатели.",
+    )) return;
+    if (window.prompt('Для подтверждения введи: СБРОСИТЬ') !== "СБРОСИТЬ") return;
+
+    let operations;
+    try {
+      operations = buildFinanceResetOperations(db);
+      if (!operations.length) {
+        setNotice("Финансовый учёт уже начинается с нуля.");
+        return;
+      }
+      setSaving(true);
+      setBusyLabel("Обнуляю финансовый учёт...");
+      setSyncStatus("saving");
+      setNotice("");
+      await apiPost("/api/db", { operations });
+      if (await load(true) === false) return;
+      setNotice("Готово: клиенты и история заказов сохранены, финансовые показатели обнулены.");
+    } catch (error) {
+      setSyncStatus("error");
+      setNotice(`Не удалось сбросить финансовый учёт: ${error.message}`);
+      await load(true);
+    } finally {
+      setSaving(false);
+      setBusyLabel("");
+      setSyncStatus((current) => current === "saving" ? "online" : current);
+    }
+  };
+
   const markDebtPaid = (debt) => {
     setPendingDebtPayment(debt);
   };
 
-  const confirmDebtPayment = async (paymentMethod) => {
+  const confirmDebtPayment = async () => {
     const debt = pendingDebtPayment;
     if (!debt) return;
     setSaving(true);
@@ -338,7 +378,7 @@ export default function Home() {
         clientId: debt.clientId,
         orderId: debt.orderId || "",
         amount: debt.amount,
-        paymentMethod,
+        paymentMethod: "cash",
         date: receivedAt,
         createdAt: receivedAt,
       };
@@ -418,7 +458,14 @@ export default function Home() {
     return (
       <main className="auth-screen">
         <form className="auth-card" onSubmit={loginSubmit}>
-          <div className="brand-mark">AD</div>
+          <Image
+            className="auth-logo"
+            src="/angel-logo.webp"
+            alt="ANGEL DETAILING"
+            width={176}
+            height={150}
+            priority
+          />
           <div>
             <p className="eyebrow">Система учета</p>
             <h1>Angel Detailing</h1>
@@ -461,9 +508,19 @@ export default function Home() {
   return (
     <main className="app-shell">
       <header className="top-header">
-        <div>
-          <p className="eyebrow">Angel Detailing</p>
-          <h1>{TABS.find(([id]) => id === tab)?.[1]}</h1>
+        <div className="header-brand">
+          <Image
+            className="header-logo"
+            src="/angel-app-icon-192.png"
+            alt=""
+            width={48}
+            height={48}
+            priority
+          />
+          <div>
+            <p className="eyebrow">Angel Detailing</p>
+            <h1>{TABS.find(([id]) => id === tab)?.[1]}</h1>
+          </div>
         </div>
         <div className="header-actions">
           <button className="sync-status" type="button" onClick={() => load(true)} title="Обновить сейчас" aria-label="Обновить данные">
@@ -493,7 +550,7 @@ export default function Home() {
         {notice && <div className="notice error">{notice}</div>}
         {saving && (
           <div className="action-toast" role="status" aria-live="polite">
-            <span className="toast-spinner" />
+            <VehicleLoader compact />
             {busyLabel || "Выполняется сохранение..."}
           </div>
         )}
@@ -562,6 +619,8 @@ export default function Home() {
           <Finance
             db={db}
             saving={saving}
+            canReset={auth.role === "admin"}
+            onReset={resetFinance}
             upsert={(collection, item, expected) => upsert(collection, item, expected)}
             remove={remove}
             openOrder={(item) => { setEditing(item); setFormOpen(true); }}
@@ -795,10 +854,43 @@ function Today({ db, appointments, openForm, openReminder, changeStatus, upsert,
 
 function AppLoader() {
   return (
-    <div className="app-loader" role="status" aria-label="Загрузка">
-      <span className="brand-mark loader-mark">AD</span>
-      <span className="loader-ring" />
+    <div className="app-loader" role="status" aria-label="Загрузка ANGEL DETAILING">
+      <VehicleLoader />
+      <strong>ANGEL DETAILING</strong>
+      <span>Загружаем приложение...</span>
     </div>
+  );
+}
+
+function VehicleLoader({ compact = false }) {
+  return (
+    <svg
+      className={`vehicle-loader${compact ? " compact" : ""}`}
+      viewBox="0 0 500 188"
+      aria-hidden="true"
+    >
+      <path d="M9 185H491" className="vehicle-loader-road" />
+      <ellipse cx="250" cy="181" rx="208" ry="5" className="vehicle-loader-shadow" />
+      <g className="vehicle-loader-car">
+        <image href="/x5-loader-outline.png" width="500" height="188" />
+        <g transform="translate(106 144)">
+          <circle r="35" className="vehicle-loader-tire" />
+          <g className="vehicle-loader-wheel-spin">
+            <circle r="28" className="vehicle-loader-rim" />
+            <path d="M0-22v44M-22 0h44M-15.5-15.5 15.5 15.5M15.5-15.5-15.5 15.5" className="vehicle-loader-spokes" />
+            <circle r="3" className="vehicle-loader-hub" />
+          </g>
+        </g>
+        <g transform="translate(402 143)">
+          <circle r="35" className="vehicle-loader-tire" />
+          <g className="vehicle-loader-wheel-spin">
+            <circle r="28" className="vehicle-loader-rim" />
+            <path d="M0-22v44M-22 0h44M-15.5-15.5 15.5 15.5M15.5-15.5-15.5 15.5" className="vehicle-loader-spokes" />
+            <circle r="3" className="vehicle-loader-hub" />
+          </g>
+        </g>
+      </g>
+    </svg>
   );
 }
 
@@ -1072,7 +1164,6 @@ function ReminderComposer({ request, db, onClose }) {
 }
 
 function DebtPaymentDialog({ debt, saving, onClose, onConfirm }) {
-  const [paymentMethod, setPaymentMethod] = useState("");
   return (
     <div
       className="modal-backdrop"
@@ -1089,24 +1180,15 @@ function DebtPaymentDialog({ debt, saving, onClose, onConfirm }) {
           {debt.phone && <small> · {debt.phone}</small>}
         </p>
         <p>Сумма оплаты: <strong>{money(debt.amount)}</strong></p>
-        <label>
-          Куда поступили деньги?
-          <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}>
-            <option value="">Выберите способ оплаты</option>
-            <option value="cash">Наличные в кассу</option>
-            <option value="card">Оплата картой</option>
-            <option value="transfer">Перевод на счёт</option>
-          </select>
-        </label>
         <button
           className="primary-button sticky-save"
           type="button"
-          disabled={saving || !paymentMethod}
-          onClick={() => onConfirm(paymentMethod)}
+          disabled={saving}
+          onClick={onConfirm}
         >
           {saving ? "Сохраняю..." : "Подтвердить оплату"}
         </button>
-        <small className="reminder-hint">Оплата будет записана в истории соответствующего заказа.</small>
+        <small className="reminder-hint">Оплата будет добавлена в кассу и историю соответствующего заказа.</small>
       </section>
     </div>
   );
@@ -1168,6 +1250,13 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
     () => buildWinbackRecipients(db.customers || [], allOrders),
     [allOrders, db.customers],
   );
+  const dateFilterLabel = filterDate
+    ? new Date(`${filterDate}T12:00:00`).toLocaleDateString("ru-RU", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+      })
+    : "Любая дата";
 
   return (
     <>
@@ -1189,8 +1278,12 @@ function Orders({ db, allOrders, appointments, orderTab, setOrderTab, openForm, 
         </label>
         <label className="order-filter-field">
           <span>Дата</span>
-          <span className={`order-date-input ${filterDate ? "has-date" : ""}`}>
-            {!filterDate && <span className="order-date-placeholder">Все даты</span>}
+          <span className="order-date-control">
+            <span>{dateFilterLabel}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3.5" y="5" width="17" height="16" rx="2.5" />
+              <path d="M8 3.5v3M16 3.5v3M3.5 9.5h17" />
+            </svg>
             <input type="date" aria-label="Фильтр заказов по дате" value={filterDate} onChange={(event) => setFilterDate(event.target.value)} />
           </span>
         </label>
@@ -1643,8 +1736,8 @@ function Reminders({ db, saving, canManageTemplates, reminderRequest, upsert }) 
 }
 
 function Customers({ db, query, setQuery, openForm, openReminder }) {
-  const clients = db.clients || [];
-  const customers = db.customers || [];
+  const clients = recordList(db.clients);
+  const customers = recordList(db.customers);
   const winbackRecipients = useMemo(
     () => buildWinbackRecipients(customers, clients),
     [clients, customers],
@@ -1670,7 +1763,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
       (customer.legacy && item.id === String(customer.id).replace("legacy:", "")),
     );
     const historyIds = new Set(history.map((item) => String(item.id)));
-    const paidCents = (db.incomes || [])
+    const paidCents = recordList(db.incomes)
       .filter((income) => {
         if (income.voided === true) return false;
         if (String(income.clientId) === String(customer.id)) return true;
@@ -1678,7 +1771,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
         if (customer.phone && String(income.clientPhone || "") === customer.phone) return true;
         if (income.orderId && historyIds.has(String(income.orderId))) return true;
         if (income.debtId) {
-          const debt = (db.debts || []).find((row) => String(row.id) === String(income.debtId));
+          const debt = recordList(db.debts).find((row) => String(row.id) === String(income.debtId));
           return debt &&
             (String(debt.clientId) === String(customer.id) ||
               historyIds.has(String(debt.clientId)));
@@ -1686,8 +1779,11 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
         return false;
       })
       .reduce((sum, income) => sum + amountToCents(income.amount), 0);
+    const incomes = recordList(db.incomes);
+    const debts = recordList(db.debts);
     const debtCents = history.reduce((sum, visit) => {
-      const visitPaid = (db.incomes || [])
+      if (visit.paymentExcluded === true) return sum;
+      const visitPaid = incomes
         .filter((income) =>
           income.voided !== true &&
           (String(income.orderId || "") === String(visit.id) ||
@@ -1695,7 +1791,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
         )
         .reduce((total, income) => total + amountToCents(income.amount), 0);
       const quotedBalance = Math.max(0, amountToCents(visit.servicePrice) - visitPaid);
-      const recordedBalance = (db.debts || [])
+      const recordedBalance = debts
         .filter((debt) =>
           !debt.paid && debt.voided !== true &&
           String(debt.orderId || debt.clientId || "") === String(visit.id),
@@ -1704,7 +1800,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
       return sum + Math.max(quotedBalance, recordedBalance);
     }, 0);
     const linkedVisitIds = new Set(history.map((visit) => String(visit.id)));
-    const customerDebt = (db.debts || [])
+    const customerDebt = debts
       .filter((debt) =>
         !debt.paid && debt.voided !== true &&
         String(debt.clientId || "") === String(customer.id) &&
@@ -1717,7 +1813,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
       .sort((first, second) => second.getTime() - first.getTime())[0] || null;
     const vehicles = [...new Set([
       ...history.map((item) => item.car).filter(Boolean),
-      ...((db.vehicles || []).filter((vehicle) =>
+      ...(recordList(db.vehicles).filter((vehicle) =>
         String(vehicle.customerId) === String(customer.id),
       ).map((vehicle) => vehicle.makeModel || vehicle.name).filter(Boolean)),
     ])];
@@ -1820,7 +1916,7 @@ function Customers({ db, query, setQuery, openForm, openReminder }) {
                         <button className="customer-visit" type="button" key={visit.id} onClick={() => openForm(visit)}>
                           <strong>{visit.car || "Автомобиль"}</strong>
                           <span>{parseDate(visit.datetime)?.toLocaleDateString("ru-RU") || "Дата не указана"} · {visit.service || "Услуга"}</span>
-                          <small>{money(visit.servicePrice || 0)}</small>
+                          <small>{money(getOrderPrice(visit) ?? 0)}</small>
                         </button>
                       ))}
                     {!history.length && <p>Визитов пока нет</p>}
@@ -1922,21 +2018,21 @@ function Stock({ db, upsert, remove, saving }) {
   );
 }
 
-function Finance({ db, upsert, remove, saving, openOrder }) {
+function Finance({ db, upsert, remove, saving, openOrder, canReset, onReset }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [openingOpen, setOpeningOpen] = useState(false);
   const [period, setPeriod] = useState("all");
-  const incomeRows = db.incomes || [];
-  const expenseRows = db.expenses || [];
-  const withdrawalRows = db.withdrawals || [];
-  const orders = db.clients || [];
-  const customersById = new Map((db.customers || []).map((item) => [String(item.id), item]));
-  const customersByPhone = new Map((db.customers || [])
+  const incomeRows = recordList(db.incomes);
+  const expenseRows = recordList(db.expenses);
+  const withdrawalRows = recordList(db.withdrawals);
+  const orders = recordList(db.clients);
+  const debts = recordList(db.debts);
+  const customers = recordList(db.customers);
+  const customersById = new Map(customers.map((item) => [String(item.id), item]));
+  const customersByPhone = new Map(customers
     .map((item) => [normalizePhoneForMessaging(item.phone), item])
     .filter(([phone]) => phone));
   const ordersById = new Map(orders.map((item) => [String(item.id), item]));
-  const balanceSettings = (db.financeSettings || []).find((item) => item.id === "cash-start") || null;
   const periodFilter = (item) => {
     if (period === "all") return true;
     const date = parseDate(item.date || item.datetime);
@@ -1947,60 +2043,42 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
   const incomes = incomeRows.filter((item) => item.voided !== true && periodFilter(item));
   const expenses = expenseRows.filter((item) => item.voided !== true && periodFilter(item));
   const withdrawals = withdrawalRows.filter((item) => item.voided !== true && periodFilter(item));
-  const received = incomes.reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const expense = expenses.reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const withdrawal = withdrawals.reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const debt = (db.debts || [])
+  const cashFlow = calculateCashFlow({ incomes, expenses, withdrawals });
+  const debt = debts
     .filter((item) => !item.paid && item.voided !== true)
     .reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const accountBalances = calculateAccountBalances({
-    settings: balanceSettings,
-    incomes: incomeRows,
-    expenses: expenseRows,
-    withdrawals: withdrawalRows,
-  });
   const completedOrders = orders
-    .filter((item) => isDone(item.status) && periodFilter(item))
+    .filter((item) => item.financeExcluded !== true && isDone(item.status) && periodFilter(item))
     .sort((first, second) =>
       (parseDate(second.datetime)?.getTime() || 0) - (parseDate(first.datetime)?.getTime() || 0),
     )
-    .map((item) => ({
-      ...item,
-      priceKnown: item.servicePrice !== "" &&
-        item.servicePrice != null &&
-        Number.isFinite(Number(item.servicePrice)) &&
-        Number(item.servicePrice) >= 0,
-      materialCost: calculateOrderMaterialCost(item),
-    }));
+    .map((item) => {
+      const orderPrice = getOrderPrice(item);
+      return {
+        ...item,
+        reportPrice: orderPrice,
+        priceKnown: orderPrice !== null,
+        materialCost: calculateOrderMaterialCost(item),
+      };
+    });
   const calculatedOrders = completedOrders.filter((item) =>
     item.priceKnown && item.materialCost.known,
   );
   const uncalculatedOrders = completedOrders.length - calculatedOrders.length;
   const machineProfitCents = calculatedOrders.reduce(
-    (sum, item) => sum + amountToCents(item.servicePrice) - item.materialCost.costCents,
+    (sum, item) => sum + amountToCents(item.reportPrice) - item.materialCost.costCents,
     0,
   );
+  const netProfitCents = machineProfitCents - cashFlow.expenseCents;
   const periodKeys = [...new Set([
-    ...[...incomeRows, ...expenseRows, ...withdrawalRows, ...orders].map((item) => {
+    ...[...incomeRows, ...expenseRows, ...withdrawalRows, ...orders
+      .filter((item) => item.financeExcluded !== true)].map((item) => {
       const date = parseDate(item.date || item.datetime);
       return date
         ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`
         : String(item.periodKey || "");
     }).filter(Boolean),
   ])].sort((first, second) => second.localeCompare(first));
-  const saveOpeningBalance = async (event) => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const item = {
-      ...balanceSettings,
-      id: "cash-start",
-      openingCash: centsToAmount(amountToCents(data.get("openingCash"))),
-      openingNonCash: centsToAmount(amountToCents(data.get("openingNonCash"))),
-      startedAt: new Date().toISOString(),
-    };
-    const saved = await upsert(item, balanceSettings);
-    if (saved) setOpeningOpen(false);
-  };
   const saveTransaction = (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -2021,7 +2099,7 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
       periodKey: selectedDate.slice(0, 7),
       category: String(data.get("category") || ""),
       comment: String(data.get("comment") || ""),
-      paymentMethod: String(data.get("paymentMethod") || ""),
+      paymentMethod: "cash",
       ...(createdAt ? { createdAt } : {}),
     };
     upsert(collection, item, editing).then((saved) => {
@@ -2032,7 +2110,7 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
   };
   const operations = [
     ...incomes.map((item) => {
-      const linkedDebt = (db.debts || []).find((debtItem) =>
+      const linkedDebt = debts.find((debtItem) =>
         String(debtItem.id) === String(item.debtId),
       );
       const orderId = item.orderId || linkedDebt?.orderId || item.clientId || linkedDebt?.clientId;
@@ -2076,31 +2154,14 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
     if (!date) return "";
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   };
+  const selectedPeriodLabel = period === "all"
+    ? "за всё время"
+    : new Date(`${period}-01T12:00:00`).toLocaleDateString("ru-RU", {
+        month: "long",
+        year: "numeric",
+      });
   return (
     <>
-      <section className="finance-balance-card">
-        <div>
-          <span>Наличные в кассе сейчас</span>
-          <strong>{accountBalances ? money(centsToAmount(accountBalances.cashCents)) : "Не настроена"}</strong>
-        </div>
-        <div>
-          <span>Карта и счёт сейчас</span>
-          <strong>{accountBalances ? money(centsToAmount(accountBalances.nonCashCents)) : "Не настроены"}</strong>
-        </div>
-        <button type="button" className="secondary-button" disabled={saving} onClick={() => setOpeningOpen(true)}>
-          {accountBalances ? "Сверить остатки сейчас" : "Указать остатки сейчас"}
-        </button>
-        <small>
-          {accountBalances
-            ? `Учёт остатков ведётся с ${dateTimeText(balanceSettings.startedAt)}. Старые операции остаются в истории, но не меняют текущий остаток.`
-            : "Введите фактические суммы сейчас — старые операции останутся в истории, но не будут влиять на остаток."}
-        </small>
-        {accountBalances?.unknownCount > 0 && (
-          <small className="notice error">
-            У {accountBalances.unknownCount} операций после настройки не указан способ оплаты — остаток может быть неточным.
-          </small>
-        )}
-      </section>
       <label className="finance-period">
         Отчёт за период
         <select value={period} onChange={(event) => setPeriod(event.target.value)}>
@@ -2114,40 +2175,57 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
       </label>
       <div className="metrics finance-metrics">
         <Metric
-          label="Получено от клиентов"
-          value={money(centsToAmount(received))}
-          description="Платежи за выбранный период"
+          label="Остаток кассы"
+          value={money(centsToAmount(cashFlow.cashCents))}
+          description={`Получено − расходы − снятия ${selectedPeriodLabel}`}
+        />
+        <Metric
+          label="Получено"
+          value={money(centsToAmount(cashFlow.receivedCents))}
+          description={`Оплаты клиентов ${selectedPeriodLabel}`}
         />
         <Metric
           label="Расходы"
-          value={money(centsToAmount(expense))}
-          description="Внесённые расходы за период"
+          value={money(centsToAmount(cashFlow.expenseCents))}
+          description={`Записанные расходы ${selectedPeriodLabel}`}
+        />
+        <Metric
+          label="Снято владельцем"
+          value={money(centsToAmount(cashFlow.withdrawalCents))}
+          description={`Снятия ${selectedPeriodLabel}; не расход`}
         />
         <Metric
           label="Долги сейчас"
           value={money(centsToAmount(debt))}
-          description="Осталось получить по заказам"
-        />
-        <Metric
-          label="Изъято владельцем"
-          value={money(centsToAmount(withdrawal))}
-          description="Не считается расходом бизнеса"
+          description="Все открытые долги клиентов"
         />
       </div>
       <section className="profit-card">
-        <span>Прибыль с выполненных машин</span>
+        <span>Прибыль с авто</span>
         <strong>
           {completedOrders.length > 0 && calculatedOrders.length === 0
-            ? "Недостаточно данных"
+            ? "Не рассчитана"
             : money(centsToAmount(machineProfitCents))}
         </strong>
         <small>
-          Выручка заказов минус указанные расходники; общие расходы бизнеса не вычтены.
-          {" "}Рассчитано по {calculatedOrders.length} из {completedOrders.length} выполненных заказов.
+          Цена заказа минус расходники, отмеченные в заказе. Рассчитано по {calculatedOrders.length} из {completedOrders.length} выполненных авто.
         </small>
         {uncalculatedOrders > 0 && (
           <small className="finance-warning">
-            Для {uncalculatedOrders} заказов нужно проверить списание и закупочную цену расходников.
+            {uncalculatedOrders} авто не включены: проверь цену и списание расходников в заказах.
+          </small>
+        )}
+      </section>
+      <section className="profit-card net-profit-card">
+        <span>Чистая прибыль</span>
+        <strong>{money(centsToAmount(netProfitCents))}</strong>
+        <small>
+          Прибыль рассчитанных авто минус общие расходы {selectedPeriodLabel}.
+          Не записывай здесь расходники, уже списанные в заказах. Снятия владельца не уменьшают прибыль.
+        </small>
+        {uncalculatedOrders > 0 && (
+          <small className="finance-warning">
+            Сумма предварительная: ещё {uncalculatedOrders} выполненных авто не рассчитаны.
           </small>
         )}
       </section>
@@ -2155,6 +2233,14 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
         <button className="primary-button" type="button" onClick={() => { setEditing({ collection: "expenses" }); setOpen(true); }}>+ Добавить расход</button>
         <button className="secondary-button" type="button" onClick={() => { setEditing({ collection: "withdrawals" }); setOpen(true); }}>+ Изъятие владельцем</button>
       </div>
+      {canReset && (
+        <section className="finance-reset">
+          <button type="button" className="danger-button" disabled={saving} onClick={onReset}>
+            {saving ? "Обнуляю..." : "Начать учёт с нуля"}
+          </button>
+          <small>Клиенты и история заказов сохранятся. Финансовые записи будут очищены.</small>
+        </section>
+      )}
       <section className="machine-profit-list">
         <div className="finance-list-head">
           <h2>Выполненные машины</h2>
@@ -2178,10 +2264,10 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
                 </small>
               </div>
               <div className="machine-profit-values">
-                <small>{order.priceKnown ? `Цена: ${money(order.servicePrice)}` : "Цена не указана"}</small>
+                <small>{order.priceKnown ? `Цена: ${money(order.reportPrice)}` : "Цена не указана"}</small>
                 <strong>
                   {order.priceKnown && materialCost.known
-                    ? money(centsToAmount(amountToCents(order.servicePrice) - materialCost.costCents))
+                    ? money(centsToAmount(amountToCents(order.reportPrice) - materialCost.costCents))
                     : "Прибыль не рассчитана"}
                 </strong>
                 <button type="button" className="text-button" onClick={() => openOrder(order)}>Открыть заказ</button>
@@ -2192,7 +2278,7 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
         {!completedOrders.length && <p className="finance-empty">Нет выполненных заказов за выбранный период.</p>}
       </section>
       <div className="finance-history">
-        <h2>История денег</h2>
+        <h2>Все операции</h2>
         <section className="operation-list">
           {operations.map((item) => (
             <article key={item.id}>
@@ -2202,7 +2288,6 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
                 {item.details && <small>{item.details}</small>}
                 {item.collection !== "incomes" && <small>Категория: {item.category || "не указана"}</small>}
                 {item.comment && <small>{item.comment}</small>}
-                <small>{paymentMethodLabel(item.paymentMethod)}</small>
               </div>
               <strong className={
                 item.collection === "incomes"
@@ -2228,30 +2313,6 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
           {!operations.length && <Empty title="Нет операций" text="Оплаты, расходы и изъятия появятся здесь." />}
         </section>
       </div>
-      {openingOpen && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !saving && setOpeningOpen(false)}>
-          <form className="sheet" onSubmit={saveOpeningBalance}>
-            <div className="sheet-head">
-              <h2>Сверить остатки сейчас</h2>
-              <button type="button" disabled={saving} onClick={() => setOpeningOpen(false)}>Закрыть</button>
-            </div>
-            <p className="finance-form-help">
-              Введите фактические суммы, которые есть сейчас. С этого момента приложение будет прибавлять новые поступления и вычитать расходы по выбранному способу оплаты. Старые операции останутся в истории и не будут повторно включены в остаток.
-            </p>
-            <label>
-              Наличные в кассе, MDL
-              <input name="openingCash" type="number" inputMode="decimal" min="0" step="0.01" required />
-            </label>
-            <label>
-              Карта и счёт, MDL
-              <input name="openingNonCash" type="number" inputMode="decimal" min="0" step="0.01" required />
-            </label>
-            <button className="primary-button sticky-save" type="submit" disabled={saving}>
-              {saving ? "Сохраняю..." : "Сохранить фактические остатки"}
-            </button>
-          </form>
-        </div>
-      )}
       {open && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
           <form className="sheet" onSubmit={saveTransaction}>
@@ -2267,15 +2328,6 @@ function Finance({ db, upsert, remove, saving, openOrder }) {
             )}
             <label>Дата<input name="date" type="date" defaultValue={dateInputValue(editing?.date) || dateInputValue(new Date())} required /></label>
             <label>Сумма<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" defaultValue={editing?.amount ?? ""} required /></label>
-            <label>
-              Откуда списаны деньги?
-              <select name="paymentMethod" defaultValue={editing?.paymentMethod || ""} required>
-                <option value="">Выберите способ</option>
-                <option value="cash">Из кассы (наличные)</option>
-                <option value="card">С карты / терминала</option>
-                <option value="transfer">Со счёта (перевод)</option>
-              </select>
-            </label>
             <label>Категория<input name="category" defaultValue={editing?.category || ""} /></label>
             <label>Комментарий<textarea name="comment" rows="3" defaultValue={editing?.comment || ""} /></label>
             <button className="primary-button sticky-save" type="submit" disabled={saving}>
@@ -2421,7 +2473,6 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
   const [paidAmount, setPaidAmount] = useState(
     item?.id ? centsToAmount(ledgerPaid) : item?.paidAmount || "",
   );
-  const [paymentMethod, setPaymentMethod] = useState("");
   const [serviceOpen, setServiceOpen] = useState(false);
   const [editingService, setEditingService] = useState(null);
   const [serviceDraft, setServiceDraft] = useState({ name: "", price: "", duration: 60 });
@@ -2430,7 +2481,10 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
   const initial = item?.presetCustomer ? {
     car: item.presetCustomer?.car || "",
     phone: item.presetCustomer?.phone || "",
-  } : item || {};
+  } : item ? {
+    ...item,
+    servicePrice: getOrderPrice(item) ?? "",
+  } : {};
   const submit = (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -2443,10 +2497,6 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
         : 0;
     if (explicitPaidCents > totalCents && explicitPaidCents !== ledgerPaid) {
       window.alert("Оплаченная сумма не может быть больше стоимости заказа.");
-      return;
-    }
-    if (explicitPaidCents !== ledgerPaid && !paymentMethod) {
-      window.alert("Укажите, как получена новая оплата или возвращены деньги.");
       return;
     }
     const stockUsage = stockDraft.map((usage) => {
@@ -2471,7 +2521,7 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
       servicePrice: centsToAmount(amountToCents(data.get("amount"))),
       paymentStatus: statusPayment,
       paidAmount: centsToAmount(explicitPaidCents),
-      paymentMethod,
+      paymentExcluded: explicitPaidCents > 0 ? false : initial.paymentExcluded,
       status: selectedStatus,
       comment: String(data.get("comment")).trim(),
       stockUsage,
@@ -2587,17 +2637,6 @@ function OrderForm({ db, item, saving, onClose, onSave, onAddService }) {
         </fieldset>
         {statusPayment === "partial" && (
           <label>Оплачено сейчас<input type="number" inputMode="decimal" min="0" step="0.01" value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} placeholder="Сумма предоплаты" /></label>
-        )}
-        {(statusPayment !== "not_paid" || ledgerPaid > 0) && (
-          <label>
-            Способ получения новой оплаты / возврата
-            <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}>
-              <option value="">Выберите способ, если меняете сумму оплаты</option>
-              <option value="cash">Наличные в кассу</option>
-              <option value="card">Оплата картой</option>
-              <option value="transfer">Перевод на счёт</option>
-            </select>
-          </label>
         )}
         {(db.warehouse || []).length > 0 && (
           <fieldset className="stock-usage">

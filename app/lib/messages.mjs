@@ -154,8 +154,11 @@ export function buildWinbackRecipients(customers = [], visits = [], now = new Da
   const recipients = new Map();
   const customerKeysByPhone = new Map();
   const customerKeysById = new Map();
+  const records = (items) => Array.isArray(items)
+    ? items.filter((item) => item !== null && typeof item === "object" && !Array.isArray(item))
+    : [];
 
-  for (const customer of customers) {
+  for (const customer of records(customers)) {
     const phone = normalizePhoneForMessaging(customer.phone);
     const key = customer.id != null
       ? `customer:${customer.id}`
@@ -175,7 +178,7 @@ export function buildWinbackRecipients(customers = [], visits = [], now = new Da
     if (phone) customerKeysByPhone.set(phone, key);
   }
 
-  for (const visit of visits) {
+  for (const visit of records(visits)) {
     if (!["Выполнено", "Готов", "Готово", "Выдан"].includes(visit.status)) continue;
     const visitedAt = parseRecordDate(visit.datetime);
     if (!visitedAt || visitedAt.getTime() > now.getTime()) continue;

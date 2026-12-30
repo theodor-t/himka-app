@@ -1,44 +1,33 @@
-import { amountToCents, parseRecordDate } from "./finance.mjs";
+import { amountToCents } from "./finance.mjs";
 
-const CASH_METHODS = new Set(["cash"]);
-const NON_CASH_METHODS = new Set(["card", "transfer"]);
-
-export function calculateAccountBalances({
-  settings,
-  incomes = [],
-  expenses = [],
-  withdrawals = [],
-}) {
-  const startedAt = parseRecordDate(settings?.startedAt)?.getTime();
-  if (startedAt == null) return null;
-
-  const inScope = (item) => {
-    const createdAt = parseRecordDate(item.createdAt)?.getTime();
-    return createdAt != null && createdAt >= startedAt;
-  };
-  const sumMethod = (rows, methods) => rows
-    .filter((item) => inScope(item) && methods.has(item.paymentMethod))
-    .reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const unknownCount = [...incomes, ...expenses, ...withdrawals]
-    .filter((item) =>
-      inScope(item) &&
-      !CASH_METHODS.has(item.paymentMethod) &&
-      !NON_CASH_METHODS.has(item.paymentMethod),
-    ).length;
+export function calculateCashFlow({ incomes = [], expenses = [], withdrawals = [] }) {
+  const sum = (rows) => rows
+    .filter((item) => item && item.voided !== true)
+    .reduce((total, item) => total + amountToCents(item.amount), 0);
+  const receivedCents = sum(incomes);
+  const expenseCents = sum(expenses);
+  const withdrawalCents = sum(withdrawals);
 
   return {
-    cashCents:
-      amountToCents(settings.openingCash) +
-      sumMethod(incomes, CASH_METHODS) -
-      sumMethod(expenses, CASH_METHODS) -
-      sumMethod(withdrawals, CASH_METHODS),
-    nonCashCents:
-      amountToCents(settings.openingNonCash) +
-      sumMethod(incomes, NON_CASH_METHODS) -
-      sumMethod(expenses, NON_CASH_METHODS) -
-      sumMethod(withdrawals, NON_CASH_METHODS),
-    unknownCount,
+    receivedCents,
+    expenseCents,
+    withdrawalCents,
+    cashCents: receivedCents - expenseCents - withdrawalCents,
   };
+}
+
+export function getOrderPrice(order) {
+  for (const value of [order?.servicePrice, order?.price]) {
+    if (
+      value !== "" &&
+      value != null &&
+      Number.isFinite(Number(value)) &&
+      Number(value) >= 0
+    ) {
+      return value;
+    }
+  }
+  return null;
 }
 
 export function calculateOrderMaterialCost(order) {

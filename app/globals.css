@@ -239,6 +239,55 @@ textarea:focus {
   font-weight: 700;
 }
 
+.app-refresh {
+  min-width: 48px;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--muted);
+  padding: 0 12px;
+}
+
+.app-refresh span {
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.app-refresh svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.app-refresh:disabled {
+  opacity: 0.55;
+}
+
+.app-refresh:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.app-refresh.refreshing svg {
+  animation: app-refresh-spin 1s linear infinite;
+}
+
+@keyframes app-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .sync-dot {
   width: 8px;
   height: 8px;
@@ -320,6 +369,13 @@ textarea:focus {
 
 .section-head h2 {
   font-size: 17px;
+}
+
+.today-date {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: capitalize;
 }
 
 .text-button {
@@ -664,6 +720,11 @@ textarea:focus {
   color: var(--muted);
 }
 
+.window-card .window-comment {
+  max-width: 200px;
+  overflow-wrap: anywhere;
+}
+
 .window-card button {
   min-height: 46px;
   border: 1px solid var(--border);
@@ -681,6 +742,10 @@ textarea:focus {
   background: transparent;
   color: var(--muted);
   font-size: 18px;
+}
+
+.windows-expand {
+  width: 100%;
 }
 
 .windows-empty {
@@ -1311,6 +1376,15 @@ textarea:focus {
     display: none;
   }
 
+  .app-refresh {
+    width: 48px;
+    padding: 0;
+  }
+
+  .app-refresh span {
+    display: none;
+  }
+
   .customer-toolbar {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1351,6 +1425,10 @@ textarea:focus {
   .app-shell {
     max-width: 760px;
     margin: 0 auto;
+  }
+
+  .floating-add {
+    right: max(16px, calc((100vw - 760px) / 2 + 16px));
   }
 
   .dock {

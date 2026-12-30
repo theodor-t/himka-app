@@ -65,6 +65,7 @@ export default function Home() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [syncStatus, setSyncStatus] = useState("syncing");
+  const [refreshingApp, setRefreshingApp] = useState(false);
   const [conflict, setConflict] = useState(null);
   const [busyLabel, setBusyLabel] = useState("");
   const loadingRef = useRef(false);
@@ -89,6 +90,23 @@ export default function Home() {
       setNotice(error.message);
     } finally {
       loadingRef.current = false;
+    }
+  };
+
+  const refreshApplication = async () => {
+    if (refreshingApp || saving) return;
+    if (!window.confirm("Перезагрузить приложение? Несохраненные изменения будут потеряны.")) return;
+    setRefreshingApp(true);
+    setNotice("");
+    try {
+      const registration = "serviceWorker" in navigator
+        ? await navigator.serviceWorker.getRegistration()
+        : null;
+      await registration?.update();
+      window.location.reload();
+    } catch (error) {
+      setRefreshingApp(false);
+      setNotice(`Не удалось проверить обновления приложения: ${error.message}`);
     }
   };
 
@@ -336,6 +354,22 @@ export default function Home() {
             <span className={`sync-dot ${syncStatus}`} />
             <small>{syncStatus === "saving" ? "Сохранение..." : syncStatus === "syncing" ? "Обновление..." : syncStatus === "error" ? "Ошибка сети" : "Онлайн"}</small>
           </button>
+          <button
+            className={`app-refresh${refreshingApp ? " refreshing" : ""}`}
+            type="button"
+            onClick={refreshApplication}
+            disabled={refreshingApp || saving}
+            title="Перезагрузить приложение"
+            aria-label="Перезагрузить приложение"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 11a8.1 8.1 0 0 0-14.9-3L3 11" />
+              <path d="M3 4v7h7" />
+              <path d="M4 13a8.1 8.1 0 0 0 14.9 3L21 13" />
+              <path d="M21 20v-7h-7" />
+            </svg>
+            <span>Перезагрузить</span>
+          </button>
           <button className="avatar-button" type="button" onClick={logout} title="Выйти">{auth.user.slice(0, 1)}</button>
         </div>
       </header>
@@ -455,17 +489,27 @@ export default function Home() {
 }
 
 function Today({ db, appointments, openForm, changeStatus, upsert, remove, saving }) {
-  const today = appointments.filter((item) => sameDay(item.datetime));
-  const cash = (db.incomes || []).filter((item) => item.voided !== true && sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
-  const debts = (db.debts || []).filter((item) => !item.paid && item.voided !== true && sameDay(item.date)).reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const today = appointments
+    .filter((item) => sameDay(item.datetime))
+    .sort((first, second) =>
+      (parseDate(first.datetime)?.getTime() || 0) - (parseDate(second.datetime)?.getTime() || 0),
+    );
+  const incomeToday = (db.incomes || [])
+    .filter((item) => item.voided !== true && sameDay(item.date))
+    .reduce((sum, item) => sum + amountToCents(item.amount), 0);
+  const openDebts = (db.debts || [])
+    .filter((item) => !item.paid && item.voided !== true)
+    .reduce((sum, item) => sum + amountToCents(item.amount), 0);
   const [windowOpen, setWindowOpen] = useState(false);
   const [copyNotice, setCopyNotice] = useState("");
+  const [showAllWindows, setShowAllWindows] = useState(false);
   const activeWindows = (db.windows || []).filter((item) => {
     const date = parseDate(item.datetime);
     return date && date.getTime() >= Date.now();
   }).sort((first, second) =>
     (parseDate(first.datetime)?.getTime() || 0) - (parseDate(second.datetime)?.getTime() || 0),
   );
+  const visibleWindows = showAllWindows ? activeWindows : activeWindows.slice(0, 5);
   const createWindow = async (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -489,11 +533,15 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
     <>
       <div className="metrics">
         <Metric label="Машин" value={String(today.length)} />
-        <Metric label="Касса" value={money(centsToAmount(cash))} />
-        <Metric label="Долг" value={money(centsToAmount(debts))} />
+        <Metric label="Поступления сегодня" value={money(centsToAmount(incomeToday))} />
+        <Metric label="Долги всего" value={money(centsToAmount(openDebts))} />
       </div>
       <section className="section-head">
-        <div><p className="eyebrow">Расписание</p><h2>На сегодня</h2></div>
+        <div>
+          <p className="eyebrow">Расписание</p>
+          <h2>На сегодня</h2>
+          <p className="today-date">{new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" })}</p>
+        </div>
       </section>
       <section className="windows-section">
         <div className="windows-head">
@@ -506,13 +554,14 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
           </div>
         </div>
         <div className="window-list">
-          {activeWindows.slice(0, 5).map((item) => {
+          {visibleWindows.map((item) => {
             const date = parseDate(item.datetime);
             return (
               <article className="window-card" key={item.id}>
                 <div>
                   <strong>{date ? date.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" }) : item.datetime}</strong>
                   <small>{date ? date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : ""}</small>
+                  {item.comment && <small className="window-comment">{item.comment}</small>}
                 </div>
                 <button type="button" onClick={() => openForm({ datetime: item.datetime, windowId: item.id })}>Записать сюда</button>
                 <button type="button" className="window-remove" aria-label="Удалить окно" onClick={() => remove(item)}>×</button>
@@ -521,6 +570,16 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
           })}
           {!activeWindows.length && <p className="windows-empty">Свободных окон нет</p>}
         </div>
+        {activeWindows.length > 5 && (
+          <button
+            type="button"
+            className="windows-expand text-button"
+            aria-expanded={showAllWindows}
+            onClick={() => setShowAllWindows((current) => !current)}
+          >
+            {showAllWindows ? "Свернуть" : `Показать все окна (${activeWindows.length})`}
+          </button>
+        )}
       </section>
       {windowOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setWindowOpen(false)}>
@@ -546,7 +605,21 @@ function Today({ db, appointments, openForm, changeStatus, upsert, remove, savin
             </div>
             <div className="card-side">
               <strong>{money(item.servicePrice || 0)}</strong>
-              <small>{item.status || "В ожидании"}</small>
+              <select
+                className="status-select"
+                aria-label={`Статус записи: ${item.car || "Автомобиль"}`}
+                disabled={saving}
+                value={item.status || "В ожидании"}
+                onClick={(event) => event.stopPropagation()}
+                onChange={(event) => changeStatus(item, event.target.value)}
+              >
+                {item.status && !["В ожидании", "В работе", "Готово"].includes(item.status) && (
+                  <option>{item.status}</option>
+                )}
+                <option>В ожидании</option>
+                <option>В работе</option>
+                <option>Готово</option>
+              </select>
             </div>
           </article>
         ))}

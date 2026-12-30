@@ -29,6 +29,7 @@ export default async function OpenGraphImage() {
     >
       <img
         src={logoSrc}
+        alt=""
         width="220"
         height="188"
         style={{ objectFit: "contain" }}

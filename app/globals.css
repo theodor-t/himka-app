@@ -97,6 +97,177 @@ button:not(:disabled):active {
   overflow-wrap: anywhere;
 }
 
+.monitoring-hud {
+  display: grid;
+  gap: 14px;
+  color: #f8d8a6;
+}
+
+.monitoring-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid rgba(237, 178, 82, 0.32);
+  border-radius: 16px;
+  background:
+    linear-gradient(135deg, rgba(160, 23, 23, 0.18), transparent 45%),
+    #090b10;
+  box-shadow: inset 0 0 28px rgba(235, 164, 59, 0.06), 0 0 22px rgba(160, 23, 23, 0.08);
+}
+
+.monitoring-head h2 {
+  margin: 4px 0;
+  color: #ffe3ad;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.monitoring-head small {
+  color: #9d8666;
+}
+
+.hud-health {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.hud-health span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 12px currentColor;
+}
+
+.hud-health.online { color: #78d9a2; }
+.hud-health.check { color: #e9b65d; }
+
+.hud-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hud-card,
+.hud-event {
+  border: 1px solid rgba(225, 163, 68, 0.22);
+  border-radius: 13px;
+  background:
+    linear-gradient(135deg, rgba(225, 163, 68, 0.05), transparent 55%),
+    #0a0d12;
+  box-shadow: inset 0 0 18px rgba(225, 163, 68, 0.035);
+}
+
+.hud-card {
+  display: grid;
+  gap: 5px;
+  padding: 13px;
+}
+
+.hud-card span,
+.hud-card small {
+  color: #9d8666;
+  font-size: 11px;
+}
+
+.hud-card strong {
+  color: #ffe0a3;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.hud-card.danger strong { color: #ff6b65; }
+.hud-card.warning strong { color: #e9b65d; }
+.hud-card.primary { border-color: rgba(122, 196, 255, 0.28); }
+
+.hud-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.hud-controls label {
+  display: grid;
+  gap: 4px;
+  color: #9d8666;
+  font-size: 11px;
+}
+
+.hud-controls select {
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid rgba(225, 163, 68, 0.28);
+  border-radius: 9px;
+  color: #f8d8a6;
+  background: #090b10;
+}
+
+.hud-events {
+  display: grid;
+  gap: 8px;
+}
+
+.hud-event {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  border-left-width: 3px;
+}
+
+.hud-event.error,
+.hud-event.critical { border-left-color: #d94b45; }
+.hud-event.warning { border-left-color: #e9b65d; }
+.hud-event.info { border-left-color: #76aee1; }
+
+.hud-event-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #9d8666;
+  font-size: 10px;
+}
+
+.hud-severity {
+  color: #ffe0a3;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.hud-event p,
+.hud-event small {
+  margin: 0;
+  color: #b99f7a;
+  overflow-wrap: anywhere;
+}
+
+.hud-event strong {
+  color: #ffe0a3;
+}
+
+.monitoring-error,
+.hud-empty {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid rgba(225, 163, 68, 0.22);
+  border-radius: 10px;
+  color: #d9bd92;
+  background: #090b10;
+}
+
+@media (max-width: 680px) {
+  .hud-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .app-loader {
   display: grid;
   justify-items: center;

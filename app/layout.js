@@ -1,4 +1,5 @@
 import "./globals.css";
+import MonitoringClient from "./monitoring-client";
 
 export const metadata = {
   metadataBase: new URL(
@@ -84,7 +85,7 @@ export const viewport = {
 export default function RootLayout({ children }) {
   return (
     <html lang="ru">
-      <body>{children}</body>
+      <body><MonitoringClient />{children}</body>
     </html>
   );
 }

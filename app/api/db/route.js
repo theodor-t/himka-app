@@ -26,6 +26,28 @@ const getConfig = () => {
   return { scriptUrl, apiKey };
 };
 
+async function recordInternalMonitoring(event) {
+  try {
+    const { scriptUrl, apiKey } = getConfig();
+    const url = new URL(scriptUrl);
+    url.searchParams.set("key", apiKey);
+    url.searchParams.set("action", "recordMonitoringEvent");
+    await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: `monitor:${randomUUID()}`,
+        timestamp: new Date().toISOString(),
+        ...event,
+      }),
+      cache: "no-store",
+      redirect: "follow",
+    });
+  } catch (error) {
+    console.error("Internal monitoring write failed", error);
+  }
+}
+
 const forwardResponse = async (response) => {
   const body = await response.text();
   let payload;
@@ -146,9 +168,20 @@ async function appsScriptPointFallback({ scriptUrl, apiKey, incoming, role, user
 }
 
 export async function GET(request) {
+  const startedAt = Date.now();
   try {
     const username = verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
-    if (!username) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!username) {
+      await recordInternalMonitoring({
+        severity: "warning",
+        source: "nextjs",
+        type: "auth_failure",
+        message: "Database request without a valid session",
+        path: "/api/db",
+        status: 401,
+      });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const role = getUserRole(username);
     const requestUrl = new URL(request.url);
     const archiveAction = requestUrl.searchParams.get("auditArchive");
@@ -227,7 +260,30 @@ export async function GET(request) {
       );
     }
     const status = payload.status >= 400 || payload.error ? payload.status || 502 : 200;
+    const durationMs = Date.now() - startedAt;
+    if (durationMs >= 3000) {
+      await recordInternalMonitoring({
+        severity: "warning",
+        source: "nextjs",
+        type: "slow_request",
+        message: "Database request took longer than 3 seconds",
+        path: "/api/db",
+        status,
+        durationMs,
+        username,
+      });
+    }
     if (status === 401) {
+      await recordInternalMonitoring({
+        severity: "error",
+        source: "apps_script",
+        type: "apps_script_auth_failure",
+        message: "Apps Script rejected API key",
+        path: "/api/db",
+        status: 401,
+        durationMs,
+        username,
+      });
       return NextResponse.json(
         {
           error: "Google Apps Script отклонил API-ключ. URL GOOGLE_SCRIPT_URL ведёт на другое развертывание или проект.",
@@ -240,14 +296,34 @@ export async function GET(request) {
       ? NextResponse.json(payload, { status })
       : NextResponse.json(readableDatabaseForRole(payload, role, username));
   } catch (error) {
+    await recordInternalMonitoring({
+      severity: "error",
+      source: "nextjs",
+      type: "api_db_error",
+      message: error.message,
+      path: "/api/db",
+      status: 500,
+      durationMs: Date.now() - startedAt,
+    });
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
 
 export async function POST(request) {
+  const startedAt = Date.now();
   try {
     const username = verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
-    if (!username) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!username) {
+      await recordInternalMonitoring({
+        severity: "warning",
+        source: "nextjs",
+        type: "auth_failure",
+        message: "Write request without a valid session",
+        path: "/api/db",
+        status: 401,
+      });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const role = getUserRole(username);
     let incoming;
     try {
@@ -565,6 +641,15 @@ export async function POST(request) {
     });
     return forwardResponse(response);
   } catch (error) {
+    await recordInternalMonitoring({
+      severity: "error",
+      source: "nextjs",
+      type: "api_db_write_error",
+      message: error.message,
+      path: "/api/db",
+      status: 500,
+      durationMs: Date.now() - startedAt,
+    });
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

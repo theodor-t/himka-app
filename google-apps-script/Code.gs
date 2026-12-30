@@ -61,6 +61,14 @@ function doGet(e) {
     }
   }
 
+  if (e?.parameter?.action === "listMonitoringEvents") {
+    try {
+      return jsonResponse({ events: listMonitoringEvents() });
+    } catch (error) {
+      return jsonResponse({ error: error.message }, 500);
+    }
+  }
+
   if (e?.parameter?.action === "listAuditArchiveYears" ||
       e?.parameter?.action === "listAuditArchive") {
     const archiveLock = LockService.getScriptLock();
@@ -98,6 +106,9 @@ function doPost(e) {
 
   try {
     if (!e?.postData?.contents) throw new Error("Request body is empty");
+    if (e?.parameter?.action === "recordMonitoringEvent") {
+      return recordMonitoringEvent(e.postData.contents);
+    }
     if (e?.parameter?.action === "patchCollection") {
       return patchDatabaseCollection(e.postData.contents);
     }
@@ -1313,6 +1324,95 @@ function installAuditArchiveTrigger() {
   return "Audit archive trigger installed.";
 }
 
+const MONITORING_SHEET = "Monitoring Events";
+const MONITORING_HEADERS = [
+  "id", "timestamp", "severity", "source", "type", "message",
+  "status", "durationMs", "username", "path", "metadataJson",
+];
+
+function getMonitoringSheet(create) {
+  const spreadsheet = SpreadsheetApp.openById(SPREADSHEET_ID);
+  let sheet = spreadsheet.getSheetByName(MONITORING_SHEET);
+  if (!sheet && create) sheet = spreadsheet.insertSheet(MONITORING_SHEET);
+  if (!sheet) return null;
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, MONITORING_HEADERS.length).setValues([MONITORING_HEADERS]);
+    sheet.setFrozenRows(1);
+  } else {
+    const headers = sheet.getRange(1, 1, 1, MONITORING_HEADERS.length).getValues()[0];
+    if (MONITORING_HEADERS.some(function (header, index) {
+      return headers[index] !== header;
+    })) throw new Error("Invalid monitoring sheet headers");
+  }
+  return sheet;
+}
+
+function recordMonitoringEvent(contents) {
+  try {
+    const event = JSON.parse(contents);
+    if (!event || typeof event !== "object" || Array.isArray(event)) {
+      throw new Error("Invalid monitoring event");
+    }
+    const timestamp = String(event.timestamp || new Date().toISOString());
+    const id = String(event.id || "monitor:" + Utilities.getUuid());
+    const row = [
+      id,
+      timestamp,
+      ["info", "warning", "error", "critical"].includes(event.severity) ? event.severity : "info",
+      String(event.source || "unknown").slice(0, 40),
+      String(event.type || "unknown").slice(0, 80),
+      String(event.message || "").slice(0, 500),
+      Number.isFinite(Number(event.status)) ? Number(event.status) : "",
+      Number.isFinite(Number(event.durationMs)) ? Number(event.durationMs) : "",
+      String(event.username || "").slice(0, 60),
+      String(event.path || "").slice(0, 150),
+      JSON.stringify(event.metadata || {}).slice(0, 4000),
+    ];
+    const sheet = getMonitoringSheet(true);
+    sheet.appendRow(row);
+    const cutoff = Date.now() - 365 * 24 * 60 * 60 * 1000;
+    const lastRow = sheet.getLastRow();
+    if (lastRow > 2) {
+      const rows = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+      const expired = rows.map(function (row, index) {
+        return new Date(String(row[1])).getTime() < cutoff ? index + 2 : null;
+      }).filter(function (row) { return row !== null; });
+      for (let index = expired.length - 1; index >= 0; index -= 1) {
+        sheet.deleteRow(expired[index]);
+      }
+    }
+    return jsonResponse({ ok: true, id: id }, 200);
+  } catch (error) {
+    return jsonResponse({ error: error.message }, 400);
+  }
+}
+
+function listMonitoringEvents() {
+  const sheet = getMonitoringSheet(false);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, MONITORING_HEADERS.length)
+    .getValues();
+  return rows.map(function (row) {
+    let metadata = {};
+    try { metadata = JSON.parse(String(row[10] || "{}")); } catch (error) {}
+    return {
+      id: String(row[0]),
+      timestamp: String(row[1]),
+      severity: String(row[2]),
+      source: String(row[3]),
+      type: String(row[4]),
+      message: String(row[5]),
+      status: row[6] === "" ? null : Number(row[6]),
+      durationMs: row[7] === "" ? null : Number(row[7]),
+      username: String(row[8]),
+      path: String(row[9]),
+      metadata,
+    };
+  }).sort(function (first, second) {
+    return String(second.timestamp).localeCompare(String(first.timestamp));
+  }).slice(0, 2000);
+}
+
 function migrateLegacyAutospaDb() {
   const legacyValue = PropertiesService.getScriptProperties().getProperty("AUTOSPA_DB");
   if (!legacyValue) throw new Error("AUTOSPA_DB was not found; no data was migrated");
@@ -1545,6 +1645,10 @@ function patchDatabaseCollections(contents) {
 
 function readDatabase() {
   const sheet = getDatabaseSheet();
+  return readDatabaseSnapshot(sheet);
+}
+
+function readDatabaseSnapshot(sheet) {
   const value = sheet.getRange("A1").getValue();
   if (!value) return createEmptyDatabase();
   const manifest = readDatabaseChunkManifest(value);
@@ -1565,6 +1669,74 @@ function readDatabase() {
   const database = Object.assign(createEmptyDatabase(), data);
   if (!Number.isSafeInteger(data.schemaVersion)) database.schemaVersion = 1;
   return database;
+}
+
+const DATABASE_BACKUP_FOLDER = "ANGEL DETAILING — Database Backups";
+
+function getDatabaseBackupFolder() {
+  const folders = DriveApp.getFoldersByName(DATABASE_BACKUP_FOLDER);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(DATABASE_BACKUP_FOLDER);
+}
+
+function createDatabaseBackup() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const database = readDatabase();
+    validateDatabase(database);
+    const now = new Date();
+    const stamp = Utilities.formatDate(now, Session.getScriptTimeZone(), "yyyy-MM-dd_HH-mm-ss");
+    const file = getDatabaseBackupFolder().createFile(
+      "angel-detailing-" + stamp + ".json",
+      JSON.stringify(database),
+      MimeType.PLAIN_TEXT,
+    );
+    const verification = verifyDatabaseBackup(file.getId());
+    return {
+      fileId: file.getId(),
+      name: file.getName(),
+      size: file.getSize(),
+      verified: verification.ok,
+      verificationSheet: verification.sheet,
+    };
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
+function verifyDatabaseBackup(fileId) {
+  if (!fileId) throw new Error("Backup file id is required");
+  const file = DriveApp.getFileById(String(fileId));
+  const parsed = JSON.parse(file.getBlob().getDataAsString("UTF-8"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Backup is not a database object");
+  }
+  validateDatabase(parsed);
+  const stamp = Utilities.formatDate(
+    new Date(),
+    Session.getScriptTimeZone(),
+    "yyyy-MM-dd_HH-mm-ss",
+  );
+  const sheetName = "Restore Verification " + stamp;
+  const spreadsheet = SpreadsheetApp.openById(SPREADSHEET_ID);
+  const sheet = spreadsheet.insertSheet(sheetName);
+  writeDatabaseSnapshot(sheet, parsed);
+  const restored = readDatabaseSnapshot(sheet);
+  validateDatabase(restored);
+  if (JSON.stringify(restored) !== JSON.stringify(parsed)) {
+    throw new Error("Backup restore verification mismatch");
+  }
+  return { ok: true, sheet: sheetName, fileId: String(fileId) };
+}
+
+function installDatabaseBackupTrigger() {
+  const exists = ScriptApp.getProjectTriggers().some(function (trigger) {
+    return trigger.getHandlerFunction() === "createDatabaseBackup";
+  });
+  if (exists) return "Database backup trigger is already installed.";
+  ScriptApp.newTrigger("createDatabaseBackup").timeBased().everyDays(1).atHour(2).create();
+  return "Database backup trigger installed.";
 }
 
 function writeDatabase(data) {

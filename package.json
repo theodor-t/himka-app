@@ -6,12 +6,18 @@
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
-    "test": "node --test"
+    "lint": "eslint .",
+    "test": "node --test",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.24"
   }
 }

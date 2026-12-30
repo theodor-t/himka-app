@@ -16,6 +16,17 @@ events start after this version is deployed; earlier changes cannot be
 reconstructed. After changing `Code.gs`, update the deployed Apps Script web app
 version so writes are recorded atomically.
 
+## Internal application monitoring
+
+The CRM stores internal monitoring events in a separate `Monitoring Events`
+sheet. Client errors, unhandled browser rejections, heartbeat signals, Next.js
+API failures, slow requests, authentication failures, and Apps Script 401/500
+responses are sent to the authenticated monitoring endpoint. Administrators
+and managers can view the HUD from **Ещё → Мониторинг**.
+
+Monitoring events are retained for 365 days. The sheet is separate from the
+active JSON database, so ordinary CRM syncs do not download monitoring events.
+
 ### Annual audit archive
 
 The active journal keeps events from the most recent 365 days. Older entries
@@ -32,6 +43,24 @@ does not create a duplicate. The archived sheets are separate from the active
 JSON database, so ordinary CRM syncs do not download them. They remain in the
 same spreadsheet and therefore still count toward that spreadsheet's overall
 storage limit.
+
+### Automatic database backups and restore verification
+
+Run `installDatabaseBackupTrigger` once from the Apps Script editor and approve
+the time-driven trigger. It creates one JSON backup per day at 02:00 in the
+private Google Drive folder `ANGEL DETAILING — Database Backups`. The backup
+function immediately restores the JSON into a separate verification sheet
+inside the same Spreadsheet and compares it with the original database.
+
+The verification sheet is a restore test, not the live Database sheet. A
+successful backup therefore proves that the file can be parsed, validated,
+restored to a sheet, and read back. Production restore remains a deliberate
+manual operation: inspect the backup, restore it to a test sheet first, then
+replace the live Database sheet only after reviewing the restored data.
+
+The trigger never deletes old backup files. Retention and monthly manual
+restore drills should be documented separately; automatic deletion is
+intentionally disabled.
 
 ## Expired appointment windows
 

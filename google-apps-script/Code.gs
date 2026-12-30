@@ -61,6 +61,25 @@ function doGet(e) {
     }
   }
 
+  if (e?.parameter?.action === "listAuditArchiveYears" ||
+      e?.parameter?.action === "listAuditArchive") {
+    const archiveLock = LockService.getScriptLock();
+    try {
+      archiveLock.waitLock(30000);
+      if (e.parameter.action === "listAuditArchiveYears") {
+        return jsonResponse({ years: getAuditArchiveYears() });
+      }
+      return jsonResponse({
+        year: String(e.parameter.year || ""),
+        logs: getAuditArchiveLogs(e.parameter.year),
+      });
+    } catch (error) {
+      return jsonResponse({ error: error.message }, 500);
+    } finally {
+      if (archiveLock.hasLock()) archiveLock.releaseLock();
+    }
+  }
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(30000);
@@ -904,7 +923,9 @@ function installSmartNotificationTrigger() {
   }
 }
 
-const AUDIT_EXCLUDED_FIELDS = ["id", "revision", "createdAt", "updatedAt"];
+const AUDIT_EXCLUDED_FIELDS = [
+  "id", "revision", "createdAt", "updatedAt", "stockUsage", "stockUsageTracked",
+];
 const AUDIT_COLLECTION_LABELS = {
   clients: "Заказы",
   customers: "Клиенты",
@@ -943,6 +964,7 @@ const AUDIT_FIELD_LABELS = {
   servicePrice: "цена услуги",
   price: "цена",
   paidAmount: "оплачено",
+  debtBalance: "долг",
   paymentStatus: "статус оплаты",
   status: "статус",
   datetime: "дата и время",
@@ -969,6 +991,10 @@ function createUserAuditEvent(request, collection, mode, id, before, after, now)
     ? Object.keys(after || {}).filter(function (field) {
         return AUDIT_EXCLUDED_FIELDS.indexOf(field) < 0;
       })
+    : actionType === "deleted"
+      ? Object.keys(before || {}).filter(function (field) {
+          return AUDIT_EXCLUDED_FIELDS.indexOf(field) < 0;
+        })
     : actionType === "updated"
       ? Array.from(new Set(Object.keys(before || {}).concat(Object.keys(after || {}))))
           .filter(function (field) {
@@ -976,16 +1002,25 @@ function createUserAuditEvent(request, collection, mode, id, before, after, now)
               JSON.stringify(before?.[field]) !== JSON.stringify(after?.[field]);
           })
       : [];
-  const labels = fields.map(function (field) {
-    if (Object.prototype.hasOwnProperty.call(AUDIT_FIELD_LABELS, field)) {
-      return AUDIT_FIELD_LABELS[field];
-    }
-    return field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^\w/, function (letter) {
-      return letter.toLowerCase();
-    });
-  }).filter(function (field, index, all) {
-    return all.indexOf(field) === index;
-  }).sort();
+  const changes = fields.map(function (field) {
+    const label = Object.prototype.hasOwnProperty.call(AUDIT_FIELD_LABELS, field)
+      ? AUDIT_FIELD_LABELS[field]
+      : field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^\w/, function (letter) {
+          return letter.toLowerCase();
+        });
+    return {
+      field: label,
+      before: safeAuditValue(field, before?.[field]),
+      after: safeAuditValue(field, after?.[field]),
+    };
+  }).filter(function (change, index, all) {
+    return all.findIndex(function (candidate) {
+      return candidate.field === change.field;
+    }) === index;
+  }).sort(function (first, second) {
+    return first.field.localeCompare(second.field);
+  });
+  const labels = changes.map(function (change) { return change.field; });
   const collectionLabel = AUDIT_COLLECTION_LABELS[collection] || collection;
   const labelParts = [
     source?.car,
@@ -996,7 +1031,7 @@ function createUserAuditEvent(request, collection, mode, id, before, after, now)
     source?.category,
     source?.title,
   ].map(function (value) {
-    return typeof value === "string" ? value.trim() : "";
+    return typeof value === "string" ? value.trim().slice(0, 80) : "";
   }).filter(Boolean).slice(0, 2);
   const recordLabel = labelParts.join(" · ") || "Запись " + String(id);
   const actionVerb = actionType === "created"
@@ -1021,7 +1056,26 @@ function createUserAuditEvent(request, collection, mode, id, before, after, now)
     recordId: String(id),
     recordLabel: recordLabel,
     changedFields: labels,
+    changes: changes,
   };
+}
+
+function safeAuditValue(field, value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (/phone|mobile|tel/i.test(field)) {
+    const digits = String(value).replace(/\D/g, "");
+    return digits ? "•••• " + digits.slice(-2) : "Скрыто";
+  }
+  if (/amount|price|cost|profit|balance|revenue|withdrawal|cash|sum|discount/i.test(field) ||
+      /^(income|expense|debt)$/i.test(field)) {
+    return "Скрыто";
+  }
+  if (typeof value === "boolean") return value ? "Да" : "Нет";
+  if (typeof value === "number") return isFinite(value) ? String(value) : "Обновлено";
+  if (Array.isArray(value)) return value.length ? "Список (" + value.length + ")" : "Пусто";
+  if (typeof value === "object") return Object.keys(value).length ? "Обновлено" : "Пусто";
+  const text = String(value).trim();
+  return text.length > 160 ? text.slice(0, 157) + "…" : text || "—";
 }
 
 function prependUserAuditLogs(database, events) {
@@ -1116,6 +1170,147 @@ function isAuthorized(e) {
 function getDatabaseSheet() {
   const spreadsheet = SpreadsheetApp.openById(SPREADSHEET_ID);
   return spreadsheet.getSheetByName(DATABASE_SHEET) || spreadsheet.insertSheet(DATABASE_SHEET);
+}
+
+const AUDIT_ARCHIVE_PREFIX = "Audit Archive ";
+const AUDIT_ARCHIVE_HEADERS = ["id", "createdAt", "eventJson"];
+
+function auditArchiveKey(log) {
+  if (log?.id) return String(log.id);
+  const text = JSON.stringify(log);
+  let firstHash = 0;
+  let secondHash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    firstHash = (Math.imul(firstHash, 31) + code) >>> 0;
+    secondHash = (Math.imul(secondHash, 33) ^ code) >>> 0;
+  }
+  return "legacy:" + firstHash.toString(16) + secondHash.toString(16);
+}
+
+function auditArchiveSheet(year, create) {
+  const name = AUDIT_ARCHIVE_PREFIX + String(year);
+  const spreadsheet = SpreadsheetApp.openById(SPREADSHEET_ID);
+  let sheet = spreadsheet.getSheetByName(name);
+  if (!sheet && create) sheet = spreadsheet.insertSheet(name);
+  if (!sheet) return null;
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, AUDIT_ARCHIVE_HEADERS.length)
+      .setValues([AUDIT_ARCHIVE_HEADERS]);
+    sheet.setFrozenRows(1);
+  } else {
+    const headers = sheet.getRange(1, 1, 1, AUDIT_ARCHIVE_HEADERS.length).getValues()[0];
+    if (AUDIT_ARCHIVE_HEADERS.some(function (header, index) {
+      return headers[index] !== header;
+    })) {
+      throw new Error("Invalid audit archive headers in " + name);
+    }
+  }
+  return sheet;
+}
+
+function getAuditArchiveYears() {
+  return SpreadsheetApp.openById(SPREADSHEET_ID).getSheets()
+    .map(function (sheet) {
+      const match = sheet.getName().match(/^Audit Archive (\d{4})$/);
+      return match ? Number(match[1]) : null;
+    })
+    .filter(function (year) { return year !== null; })
+    .sort(function (first, second) { return second - first; });
+}
+
+function getAuditArchiveLogs(yearValue) {
+  const year = String(yearValue || "");
+  if (!/^\d{4}$/.test(year)) throw new Error("Invalid audit archive year");
+  const sheet = auditArchiveSheet(year, false);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues()
+    .filter(function (row) { return row[2]; })
+    .map(function (row) {
+      const log = JSON.parse(String(row[2]));
+      return log && typeof log === "object" && !Array.isArray(log)
+        ? log
+        : null;
+    })
+    .filter(Boolean)
+    .sort(function (first, second) {
+      const firstDate = parseWindowDateTime(first.createdAt || first.datetime);
+      const secondDate = parseWindowDateTime(second.createdAt || second.datetime);
+      return (secondDate?.getTime() || 0) - (firstDate?.getTime() || 0);
+    });
+}
+
+function archiveExpiredAuditLogs(database, now) {
+  const cutoff = now.getTime() - 365 * 24 * 60 * 60 * 1000;
+  const groups = {};
+  const retained = [];
+  (Array.isArray(database.logs) ? database.logs : []).forEach(function (log) {
+    const date = parseWindowDateTime(log?.createdAt || log?.datetime);
+    if (!date || date.getTime() >= cutoff) {
+      retained.push(log);
+      return;
+    }
+    const year = String(date.getFullYear());
+    if (!groups[year]) groups[year] = [];
+    groups[year].push(log);
+  });
+  const years = Object.keys(groups);
+  if (!years.length) return 0;
+
+  years.forEach(function (year) {
+    groups[year].sort(function (first, second) {
+      const firstDate = parseWindowDateTime(first.createdAt || first.datetime);
+      const secondDate = parseWindowDateTime(second.createdAt || second.datetime);
+      return (firstDate?.getTime() || 0) - (secondDate?.getTime() || 0);
+    });
+    const sheet = auditArchiveSheet(year, true);
+    const lastRow = sheet.getLastRow();
+    const existingIds = lastRow > 1
+      ? new Set(sheet.getRange(2, 1, lastRow - 1, 1).getValues()
+          .map(function (row) { return String(row[0]); }))
+      : new Set();
+    const addedIds = new Set();
+    const rows = groups[year].filter(function (log) {
+      const id = auditArchiveKey(log);
+      if (existingIds.has(id) || addedIds.has(id)) return false;
+      addedIds.add(id);
+      return true;
+    }).map(function (log) {
+      const eventJson = JSON.stringify(log);
+      if (eventJson.length > 49000) {
+        throw new Error("Audit event " + auditArchiveKey(log) + " is too large to archive");
+      }
+      return [auditArchiveKey(log), String(log.createdAt || log.datetime || ""), eventJson];
+    });
+    if (rows.length) {
+      sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, AUDIT_ARCHIVE_HEADERS.length)
+        .setValues(rows);
+    }
+  });
+  database.logs = retained;
+  return years.reduce(function (count, year) { return count + groups[year].length; }, 0);
+}
+
+function archiveOldAuditLogs() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const database = readDatabase();
+    const archived = archiveExpiredAuditLogs(database, new Date());
+    if (archived) writeDatabaseSnapshot(getDatabaseSheet(), database);
+    return archived;
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
+function installAuditArchiveTrigger() {
+  const exists = ScriptApp.getProjectTriggers().some(function (trigger) {
+    return trigger.getHandlerFunction() === "archiveOldAuditLogs";
+  });
+  if (exists) return "Audit archive trigger is already installed.";
+  ScriptApp.newTrigger("archiveOldAuditLogs").timeBased().everyDays(1).atHour(3).create();
+  return "Audit archive trigger installed.";
 }
 
 function migrateLegacyAutospaDb() {
@@ -1386,6 +1581,7 @@ function writeDatabase(data) {
       next[collection] = current[collection] || [];
     }
   });
+  archiveExpiredAuditLogs(next, new Date());
   writeDatabaseSnapshot(sheet, next);
 }
 

@@ -12,7 +12,7 @@ import {
   setLocalPreviewDatabase,
 } from "../../lib/local-preview.mjs";
 import { normalizeDatabase } from "../../lib/database.mjs";
-import { roleCanWriteCollection } from "../../lib/access-control.mjs";
+import { roleCanViewPage, roleCanWriteCollection } from "../../lib/access-control.mjs";
 import {
   appendAuditEvents,
   createAuditEvent,
@@ -150,6 +150,55 @@ export async function GET(request) {
     const username = verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
     if (!username) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     const role = getUserRole(username);
+    const requestUrl = new URL(request.url);
+    const archiveAction = requestUrl.searchParams.get("auditArchive");
+    if (archiveAction) {
+      if (!roleCanViewPage(role, "logs")) {
+        return NextResponse.json({ error: "Недостаточно прав для просмотра журнала" }, { status: 403 });
+      }
+      if (!["years", "year"].includes(archiveAction)) {
+        return NextResponse.json({ error: "Неизвестный запрос архива журнала" }, { status: 400 });
+      }
+      const year = requestUrl.searchParams.get("year") || "";
+      if (archiveAction === "year" && !/^\d{4}$/.test(year)) {
+        return NextResponse.json({ error: "Некорректный год архива" }, { status: 400 });
+      }
+      if (isLocalPreviewRequest(request)) {
+        return NextResponse.json(archiveAction === "years"
+          ? { years: [] }
+          : { year, logs: [] });
+      }
+      const { scriptUrl, apiKey } = getConfig();
+      const archiveUrl = new URL(scriptUrl);
+      archiveUrl.searchParams.set("key", apiKey);
+      archiveUrl.searchParams.set(
+        "action",
+        archiveAction === "years" ? "listAuditArchiveYears" : "listAuditArchive",
+      );
+      if (archiveAction === "year") archiveUrl.searchParams.set("year", year);
+      const response = await fetch(archiveUrl, { cache: "no-store", redirect: "follow" });
+      const body = await response.text();
+      let payload;
+      try {
+        payload = JSON.parse(body);
+      } catch {
+        return NextResponse.json(
+          { error: `Google returned a non-JSON response (${response.status})` },
+          { status: 502 },
+        );
+      }
+      if (payload.status >= 400 || payload.error) {
+        return NextResponse.json(payload, { status: payload.status || 502 });
+      }
+      const expectedProperty = archiveAction === "years" ? "years" : "logs";
+      if (!Array.isArray(payload[expectedProperty])) {
+        return NextResponse.json(
+          { error: "Обновите опубликованную версию Google Apps Script для просмотра архива журнала" },
+          { status: 502 },
+        );
+      }
+      return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } });
+    }
     if (isLocalPreviewRequest(request)) {
       return NextResponse.json(
         readableDatabaseForRole(getLocalPreviewDatabase(), role, username),

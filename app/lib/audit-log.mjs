@@ -9,6 +9,8 @@ const AUDIT_EXCLUDED_FIELDS = new Set([
   "stockUsageTracked",
 ]);
 const AUDIT_EXCLUDED_COLLECTIONS = new Set(["logs", "systemEvents"]);
+const PHONE_FIELD = /phone|mobile|tel/i;
+const FINANCIAL_FIELD = /amount|price|cost|profit|balance|revenue|withdrawal|cash|sum|discount/i;
 
 const COLLECTION_LABELS = {
   clients: "Заказы",
@@ -49,6 +51,7 @@ const FIELD_LABELS = {
   servicePrice: "цена услуги",
   price: "цена",
   paidAmount: "оплачено",
+  debtBalance: "долг",
   paymentStatus: "статус оплаты",
   status: "статус",
   datetime: "дата и время",
@@ -73,23 +76,39 @@ function fieldLabel(field) {
     field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^\w/, (letter) => letter.toLowerCase());
 }
 
-function changedFields(before, after, action) {
-  if (!after && !before) return [];
-  if (action === "created") {
-    return Object.keys(after || {})
-      .filter((field) => !AUDIT_EXCLUDED_FIELDS.has(field))
-      .map(fieldLabel)
-      .sort();
+function safeAuditValue(field, value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (PHONE_FIELD.test(field)) {
+    const digits = String(value).replace(/\D/g, "");
+    return digits ? `•••• ${digits.slice(-2)}` : "Скрыто";
   }
-  if (action === "deleted") return [];
+  if (FINANCIAL_FIELD.test(field) || /^(income|expense|debt)$/i.test(field)) {
+    return "Скрыто";
+  }
+  if (typeof value === "boolean") return value ? "Да" : "Нет";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "Обновлено";
+  if (Array.isArray(value)) return value.length ? `Список (${value.length})` : "Пусто";
+  if (typeof value === "object") return Object.keys(value).length ? "Обновлено" : "Пусто";
+  const text = String(value).trim();
+  return text.length > 160 ? `${text.slice(0, 157)}…` : text || "—";
+}
 
-  return [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])]
-    .filter((field) =>
-      !AUDIT_EXCLUDED_FIELDS.has(field) &&
-      JSON.stringify(before?.[field]) !== JSON.stringify(after?.[field]),
-    )
-    .map(fieldLabel)
-    .sort();
+function auditChanges(before, after, action) {
+  const fields = action === "created"
+    ? Object.keys(after || {})
+    : action === "deleted"
+      ? Object.keys(before || {})
+      : [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])]
+          .filter((field) => JSON.stringify(before?.[field]) !== JSON.stringify(after?.[field]));
+
+  return fields
+    .filter((field) => !AUDIT_EXCLUDED_FIELDS.has(field))
+    .map((field) => ({
+      field: fieldLabel(field),
+      before: safeAuditValue(field, before?.[field]),
+      after: safeAuditValue(field, after?.[field]),
+    }))
+    .sort((first, second) => first.field.localeCompare(second.field, "ru"));
 }
 
 function recordLabel(record, recordId) {
@@ -103,7 +122,7 @@ function recordLabel(record, recordId) {
     record?.title,
   ].map((value) => typeof value === "string" ? value.trim() : "")
     .filter(Boolean);
-  return parts.slice(0, 2).join(" · ") || `Запись ${recordId}`;
+  return parts.slice(0, 2).map((value) => value.slice(0, 80)).join(" · ") || `Запись ${recordId}`;
 }
 
 export function auditCollectionLabel(collection) {
@@ -134,6 +153,7 @@ export function createAuditEvent({
     : actionType === "updated"
       ? "Изменил запись"
       : "Удалил запись";
+  const changes = auditChanges(before, after, actionType);
 
   return {
     id: String(id),
@@ -149,7 +169,8 @@ export function createAuditEvent({
     collectionLabel,
     recordId: normalizedId,
     recordLabel: label,
-    changedFields: changedFields(before, after, actionType),
+    changedFields: changes.map((change) => change.field),
+    changes,
   };
 }
 
@@ -185,7 +206,7 @@ export function createAuditEventsForSnapshot({
 
     for (const [recordId, before] of beforeById) {
       const after = afterById.get(recordId) || null;
-      if (after && !changedFields(before, after, "updated").length) continue;
+      if (after && !auditChanges(before, after, "updated").length) continue;
       events.push(createAuditEvent({
         id: createId(),
         actor,

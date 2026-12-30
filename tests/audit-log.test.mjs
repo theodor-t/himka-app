@@ -6,7 +6,7 @@ import {
   createAuditEventsForSnapshot,
 } from "../app/lib/audit-log.mjs";
 
-test("audit events identify the user and changed fields without storing field values", () => {
+test("audit diffs show safe values while masking phones and financial data", () => {
   const event = createAuditEvent({
     id: "audit-1",
     actor: "TUDOR",
@@ -14,8 +14,8 @@ test("audit events identify the user and changed fields without storing field va
     collection: "clients",
     recordId: "order-1",
     mode: "upsert",
-    before: { id: "order-1", car: "BMW X5", servicePrice: 100, phone: "37360000000" },
-    after: { id: "order-1", car: "BMW X5", servicePrice: 150, phone: "37360000000" },
+    before: { id: "order-1", car: "BMW X5", servicePrice: 100, phone: "37360000000", status: "В работе" },
+    after: { id: "order-1", car: "BMW X5", servicePrice: 150, phone: "37360000001", status: "Готово" },
     createdAt: "2026-12-30T10:00:00.000Z",
   });
 
@@ -23,9 +23,60 @@ test("audit events identify the user and changed fields without storing field va
   assert.equal(event.collectionLabel, "Заказы");
   assert.equal(event.recordLabel, "BMW X5");
   assert.match(event.action, /Изменил запись/);
-  assert.deepEqual(event.changedFields, ["цена услуги"]);
+  assert.deepEqual(event.changedFields, ["статус", "телефон", "цена услуги"]);
+  assert.deepEqual(event.changes, [
+    { field: "статус", before: "В работе", after: "Готово" },
+    { field: "телефон", before: "•••• 00", after: "•••• 01" },
+    { field: "цена услуги", before: "Скрыто", after: "Скрыто" },
+  ]);
   assert.equal(JSON.stringify(event).includes("150"), false);
   assert.equal(JSON.stringify(event).includes("37360000000"), false);
+});
+
+test("audit diffs include deleted fields without exposing their raw values", () => {
+  const event = createAuditEvent({
+    id: "audit-delete",
+    actor: "TUDOR",
+    actorRole: "admin",
+    collection: "expenses",
+    recordId: "expense-1",
+    mode: "delete",
+    before: { id: "expense-1", amount: 275, category: "Материалы" },
+    createdAt: "2026-12-30T10:00:00.000Z",
+  });
+
+  assert.deepEqual(event.changedFields, ["категория", "сумма"]);
+  assert.deepEqual(event.changes, [
+    { field: "категория", before: "Материалы", after: "—" },
+    { field: "сумма", before: "Скрыто", after: "—" },
+  ]);
+  assert.equal(JSON.stringify(event).includes("275"), false);
+});
+
+test("created audit entries contain readable labels and masked sensitive values", () => {
+  const event = createAuditEvent({
+    id: "audit-create",
+    actor: "TUDOR",
+    actorRole: "admin",
+    collection: "customers",
+    recordId: "customer-1",
+    mode: "upsert",
+    after: {
+      id: "customer-1",
+      name: "Ирина",
+      phone: "+373 600 000 42",
+      debtBalance: 300,
+    },
+    createdAt: "2026-12-30T10:00:00.000Z",
+  });
+
+  assert.deepEqual(event.changes, [
+    { field: "долг", before: "—", after: "Скрыто" },
+    { field: "название или имя", before: "—", after: "Ирина" },
+    { field: "телефон", before: "—", after: "•••• 42" },
+  ]);
+  assert.equal(JSON.stringify(event).includes("600"), false);
+  assert.equal(JSON.stringify(event).includes("300"), false);
 });
 
 test("database snapshot audit captures additions, edits and deletions", () => {

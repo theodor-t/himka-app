@@ -5,14 +5,33 @@
 Every successful add, edit, or delete made through the CRM is recorded in the
 append-only `logs` collection in the same database write. Entries use
 the username and role from the verified CRM session and include the time,
-record, action, and changed field names; they do not copy field values such as
-phone numbers or payment amounts. Administrators, managers, and read-only users
-can view the journal from **Ещё → Журнал**. Technicians cannot view or edit it.
+record, action, changed field names, and a safe before/after summary. Phone
+numbers show only their last two digits; financial values are hidden. Long text
+is shortened and collection data such as stock usage is not copied into the
+journal. Administrators, managers, and read-only users can view the journal
+from **Ещё → Журнал**. Technicians cannot view or edit it.
 
 Existing journal entries are preserved and shown with new events. New audit
 events start after this version is deployed; earlier changes cannot be
 reconstructed. After changing `Code.gs`, update the deployed Apps Script web app
 version so writes are recorded atomically.
+
+### Annual audit archive
+
+The active journal keeps events from the most recent 365 days. Older entries
+are moved to read-only sheets named `Audit Archive YYYY` in the same
+spreadsheet, and the CRM can open them by year from the journal selector.
+Archives are kept indefinitely; the script never deletes archived events.
+Repeated archive runs are safe and deduplicate entries by event ID. The daily
+archive trigger is a backup to normal database writes, which also archive
+expired events.
+
+After deploying this `Code.gs`, select `installAuditArchiveTrigger` in the Apps
+Script editor and run it once to authorize the daily trigger. Re-running it
+does not create a duplicate. The archived sheets are separate from the active
+JSON database, so ordinary CRM syncs do not download them. They remain in the
+same spreadsheet and therefore still count toward that spreadsheet's overall
+storage limit.
 
 ## Expired appointment windows
 

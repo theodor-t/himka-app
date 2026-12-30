@@ -62,11 +62,43 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
         setWrapStrategy() {},
       };
     },
+    getName: () => "Database",
+    getLastRow: () => Math.max(1, ...Array.from(cells.keys(), (key) => Number(key.split(",")[0]))),
     setFrozenRows() {},
   };
+  function makeArchiveSheet(name) {
+    const rows = [];
+    return {
+      getName: () => name,
+      getLastRow: () => rows.length,
+      getRange(row, column, rowCount = 1, columnCount = 1) {
+        return {
+          getValues: () => Array.from({ length: rowCount }, (_, rowOffset) =>
+            Array.from({ length: columnCount }, (_, columnOffset) =>
+              rows[row + rowOffset - 1]?.[column + columnOffset - 1] ?? "",
+            ),
+          ),
+          setValues(values) {
+            values.forEach((value, rowOffset) => {
+              rows[row + rowOffset - 1] = [...value];
+            });
+          },
+        };
+      },
+      setFrozenRows() {},
+      rows,
+    };
+  }
+  const archiveSheets = new Map();
   const spreadsheet = {
-    getSheetByName: () => sheet,
-    insertSheet: () => sheet,
+    getSheetByName: (name) => name === "Database" ? sheet : archiveSheets.get(name) || null,
+    insertSheet(name) {
+      if (name === "Database") return sheet;
+      const archiveSheet = makeArchiveSheet(name);
+      archiveSheets.set(name, archiveSheet);
+      return archiveSheet;
+    },
+    getSheets: () => [sheet, ...archiveSheets.values()],
   };
   const context = {
     ContentService: {
@@ -105,6 +137,9 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
     migrate: () => context.migrateLegacyAutospaDb(),
     read: () => context.readDatabase(),
     write: (database) => context.writeDatabase(database),
+    archive: () => context.archiveOldAuditLogs(),
+    archiveYears: () => Array.from(context.getAuditArchiveYears()),
+    archivedLogs: (year) => Array.from(context.getAuditArchiveLogs(year)),
     patchCollections: (request) =>
       JSON.parse(context.patchDatabaseCollections(JSON.stringify(request)).content),
     patchCollection: (request) =>
@@ -216,8 +251,43 @@ test("single-record writes append immutable audit events with the authenticated 
   assert.deepEqual(Array.from(events, (event) => event.actionType), ["deleted", "updated", "created"]);
   assert.deepEqual(Array.from(events, (event) => event.actor), ["TUDOR", "DAN", "TUDOR"]);
   assert.deepEqual(Array.from(events[1].changedFields), ["цена"]);
+  assert.deepEqual(Array.from(events[1].changes, (change) => ({
+    field: change.field,
+    before: change.before,
+    after: change.after,
+  })), [{ field: "цена", before: "Скрыто", after: "Скрыто" }]);
   assert.equal(JSON.stringify(events).includes("450"), false);
   assert.equal(events[2].recordLabel, "Полировка");
+});
+
+test("expired logs archive by year, remain readable, and are not duplicated on stale writes", () => {
+  const expired = {
+    id: "audit-expired",
+    type: "audit",
+    createdAt: "2024-06-01T10:00:00.000Z",
+    actor: "TUDOR",
+    action: "Изменил запись",
+  };
+  const active = {
+    id: "audit-active",
+    type: "audit",
+    createdAt: "2026-12-01T10:00:00.000Z",
+    actor: "DAN",
+  };
+  const migration = createMigrationContext({
+    legacyValue: "{}",
+    initialCell: JSON.stringify({ schemaVersion: 6, logs: [active, expired] }),
+  });
+
+  assert.equal(migration.archive(), 1);
+  assert.deepEqual(migration.archiveYears(), [2024]);
+  assert.deepEqual(Array.from(migration.read().logs, (event) => event.id), ["audit-active"]);
+  assert.deepEqual(Array.from(migration.archivedLogs(2024), (event) => event.id), ["audit-expired"]);
+  assert.equal(migration.archive(), 0);
+
+  migration.write({ ...migration.read(), logs: [expired, active] });
+  assert.deepEqual(Array.from(migration.read().logs, (event) => event.id), ["audit-active"]);
+  assert.deepEqual(Array.from(migration.archivedLogs(2024), (event) => event.id), ["audit-expired"]);
 });
 
 test("batch writes log every changed record and reject direct audit-log edits", () => {

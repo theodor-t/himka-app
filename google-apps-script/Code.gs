@@ -6,7 +6,7 @@ const SPREADSHEET_ID = "1oeCmLQMyshlypcv0oZ_xy0v_jouelNv8pG71_BuoA1o";
 const DATABASE_SHEET = "Database";
 const DATABASE_CHUNK_HEADER = "ANGEL_DB_CHUNKED_V1";
 const DATABASE_CHUNK_SIZE = 40000;
-const DB_SCHEMA_VERSION = 5;
+const DB_SCHEMA_VERSION = 6;
 const REQUIRED_COLLECTIONS = [
   "clients",
   "expenses",
@@ -36,6 +36,7 @@ const EXTENDED_COLLECTIONS = [
   "supplierPayments",
   "workPosts",
   "financialGoals",
+  "financeSettings",
   "employeeProfiles",
   "systemEvents",
   "advisorRecommendations",

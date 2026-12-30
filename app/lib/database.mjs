@@ -1,6 +1,6 @@
 import { normalizePhoneForMessaging } from "./messages.mjs";
 
-export const DB_SCHEMA_VERSION = 5;
+export const DB_SCHEMA_VERSION = 6;
 
 export const DATABASE_COLLECTIONS = [
   "clients",
@@ -29,6 +29,7 @@ export const DATABASE_COLLECTIONS = [
   "supplierPayments",
   "workPosts",
   "financialGoals",
+  "financeSettings",
   "employeeProfiles",
   "systemEvents",
   "advisorRecommendations",

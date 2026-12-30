@@ -113,6 +113,28 @@ function createMigrationContext({ legacyValue, initialCell = "" }) {
   };
 }
 
+test("finance settings can be stored as a supported database collection", () => {
+  const migration = createMigrationContext({
+    legacyValue: "{}",
+    initialCell: JSON.stringify({ schemaVersion: 5 }),
+  });
+  const response = migration.patchCollections({
+    operations: [{
+      collection: "financeSettings",
+      id: "cash-start",
+      item: {
+        id: "cash-start",
+        openingCash: 500,
+        openingNonCash: 900,
+        startedAt: "2026-06-01T10:00:00.000Z",
+      },
+    }],
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(migration.read().financeSettings[0].openingCash, 500);
+});
+
 test("legacy AUTOSPA_DB is copied and retained as a backup", () => {
   const legacy = {
     schemaVersion: 4,

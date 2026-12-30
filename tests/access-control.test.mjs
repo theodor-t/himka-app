@@ -12,12 +12,14 @@ test("technician sees no financial or employee administration records", () => {
     clients: [{ id: "c1" }],
     incomes: [{ id: "income-1", amount: 100 }],
     expenses: [{ id: "expense-1", amount: 20 }],
+    financeSettings: [{ id: "cash-start", openingCash: 100 }],
     employeeProfiles: [{ id: "e1" }],
   };
   const visible = readableDatabaseForRole(database, "technician");
 
   assert.deepEqual(visible.incomes, []);
   assert.deepEqual(visible.expenses, []);
+  assert.deepEqual(visible.financeSettings, []);
   assert.deepEqual(visible.employeeProfiles, []);
   assert.equal(database.incomes.length, 1);
 });
@@ -68,6 +70,8 @@ test("non-admin roles cannot edit protected collections or financial records", (
   assert.equal(roleCanViewPage("technician", "orders"), true);
   assert.equal(roleCanViewPage("manager", "profit"), true);
   assert.equal(roleCanWriteCollection("manager", "financialGoals"), true);
+  assert.equal(roleCanWriteCollection("manager", "financeSettings"), true);
+  assert.equal(roleCanWriteCollection("technician", "financeSettings"), false);
   assert.equal(roleCanWriteCollection("manager", "employeeProfiles"), false);
   assert.equal(roleCanWriteCollection("technician", "incomes"), false);
   assert.equal(roleCanWriteCollection("readonly", "clients"), false);

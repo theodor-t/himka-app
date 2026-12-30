@@ -40,6 +40,7 @@ export function buildOrderOperations({ item, editing, database, now = new Date()
   const paymentDelta = paidCents - recordedCents;
   if (paymentDelta !== 0) {
     const paymentId = newId();
+    const recordedAt = now.toISOString();
     operations.push({
       collection: "incomes",
       id: paymentId,
@@ -48,8 +49,10 @@ export function buildOrderOperations({ item, editing, database, now = new Date()
         clientId: item.id,
         orderId: item.id,
         amount: centsToAmount(paymentDelta),
+        paymentMethod: item.paymentMethod || "unknown",
         source: "order-adjustment",
-        date: now.toISOString(),
+        date: recordedAt,
+        createdAt: recordedAt,
       },
     });
   }

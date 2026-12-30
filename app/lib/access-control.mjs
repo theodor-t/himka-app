@@ -9,7 +9,7 @@ export const ROLE_LABELS = {
 
 const ALL_COLLECTIONS = DATABASE_COLLECTIONS;
 const FINANCIAL_COLLECTIONS = [
-  "expenses", "incomes", "withdrawals", "debts", "financialGoals",
+  "expenses", "incomes", "withdrawals", "debts", "financialGoals", "financeSettings",
   "supplierPayments",
 ];
 const MANAGEMENT_COLLECTIONS = ["employeeProfiles", "systemEvents"];

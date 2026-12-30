@@ -28,9 +28,32 @@ test("saving a completed booking atomically links payment, remaining debt, stock
 
   assert.equal(operations.find((row) => row.collection === "clients").id, "visit-1");
   assert.equal(operations.find((row) => row.collection === "incomes").item.amount, 40);
+  assert.equal(operations.find((row) => row.collection === "incomes").item.paymentMethod, "unknown");
+  assert.equal(
+    operations.find((row) => row.collection === "incomes").item.createdAt,
+    "2026-06-01T08:00:00.000Z",
+  );
   assert.equal(operations.find((row) => row.collection === "debts").item.amount, 60);
   assert.equal(operations.find((row) => row.collection === "warehouse").item.qty, 1);
   assert.equal(operations.find((row) => row.collection === "windows").mode, "delete");
+});
+
+test("new order payments retain their channel and receive a cash-ledger timestamp", () => {
+  const operations = buildOrderOperations({
+    item: {
+      id: "visit-method",
+      servicePrice: 250,
+      paidAmount: 250,
+      paymentMethod: "card",
+      status: "Готово",
+    },
+    database: { incomes: [], debts: [], warehouse: [], windows: [] },
+    now: new Date("2026-06-01T08:00:00.000Z"),
+  });
+  const payment = operations.find((row) => row.collection === "incomes").item;
+
+  assert.equal(payment.paymentMethod, "card");
+  assert.equal(payment.createdAt, "2026-06-01T08:00:00.000Z");
 });
 
 test("editing changes only the payment delta and reuses the existing debt record", () => {

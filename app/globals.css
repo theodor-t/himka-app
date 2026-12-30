@@ -411,21 +411,30 @@ textarea:focus {
 }
 
 .order-contact {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  gap: 5px;
   margin-top: 5px;
   color: var(--muted);
   font-size: 11px;
 }
 
-.order-call {
+.contact-phone {
+  overflow-wrap: anywhere;
+}
+
+.contact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.contact-action {
   min-height: 36px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 0 9px;
+  padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-2);
@@ -433,6 +442,21 @@ textarea:focus {
   font-size: 10px;
   font-weight: 700;
   text-decoration: none;
+  white-space: nowrap;
+}
+
+.contact-action:disabled {
+  opacity: 0.45;
+}
+
+.contact-remind {
+  border-color: #3a424b;
+  background: var(--accent-bg);
+}
+
+.contact-hint {
+  color: var(--muted);
+  font-size: 10px;
 }
 
 .card-main h3,
@@ -703,6 +727,49 @@ textarea:focus {
   gap: 10px;
 }
 
+.customer-open {
+  grid-column: 1 / -1;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.customer-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+
+.customer-open-label {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 10px;
+  text-align: right;
+}
+
+.customer-card > .order-contact,
+.customer-details {
+  grid-column: 1 / -1;
+}
+
+.customer-details {
+  display: grid;
+  gap: 8px;
+}
+
+.customer-phone {
+  display: block;
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: none;
+}
+
 .customer-toolbar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 132px;
@@ -732,26 +799,30 @@ textarea:focus {
   background: var(--surface-2);
 }
 
-.customer-history article {
+.customer-visit {
+  width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 3px 8px;
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
 }
 
-.customer-history article:last-child {
+.customer-visit:last-child {
   border-bottom: 0;
 }
 
-.customer-history article span,
-.customer-history article small,
+.customer-visit span,
+.customer-visit small,
 .customer-history p {
   color: var(--muted);
   font-size: 11px;
 }
 
-.customer-history article small {
+.customer-visit small {
   grid-column: 2;
   grid-row: 1;
   align-self: start;
@@ -792,6 +863,11 @@ textarea:focus {
   color: var(--accent);
   font-size: 13px;
   text-decoration: none;
+}
+
+.customer-card .contact-action {
+  color: var(--text);
+  font-size: 10px;
 }
 
 .customer-meta {
